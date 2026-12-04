@@ -287,6 +287,76 @@ def _metric_table(analysis: dict[str, Any]) -> list[list[str]]:
     return rows
 
 
+_ROLE_METRIC_LABELS = [
+    ("coverage", "Покрытие (coverage)"),
+    ("excess", "Избыточность (excess)"),
+    ("role_count", "Число ролей"),
+    ("exception_count", "Число исключений"),
+    ("mdl_score", "MDL score"),
+    ("dead_access_rate", "Доля неиспользуемых выдач"),
+]
+
+
+def _role_model_rows(analysis: dict[str, Any]) -> list[list[str]]:
+    """Строки «было/стало» для модели ролей (Акт 4 + приложение)."""
+    rm = _as_dict(analysis.get("roles_model"))
+    if not rm:
+        return []
+    metrics = _as_dict(rm.get("metrics"))
+    legacy_roles = _as_dict(analysis.get("summary")).get("num_roles")
+
+    rows: list[list[str]] = []
+    if legacy_roles is not None:
+        rows.append(["Было ролей (легаси)", _fmt_int(legacy_roles)])
+    if metrics.get("role_count") is not None:
+        rows.append(["Стало ролей", _fmt_int(metrics.get("role_count"))])
+    for key, label in _ROLE_METRIC_LABELS:
+        value = metrics.get(key)
+        if value is None:
+            continue
+        if key in ("coverage", "excess", "dead_access_rate"):
+            rows.append([label, _fmt_pct(value)])
+        elif key == "mdl_score":
+            rows.append([label, _fmt_int(value)])
+        else:
+            rows.append([label, _fmt_int(value)])
+    return rows
+
+
+def _act4_parts(analysis: dict[str, Any]) -> tuple[str, str] | None:
+    """Возвращает (lead, callout) для Акта 4 или None, если модель не посчитана."""
+    rm = _as_dict(analysis.get("roles_model"))
+    if not rm:
+        return None
+    metrics = _as_dict(rm.get("metrics"))
+    legacy_roles = _as_dict(analysis.get("summary")).get("num_roles")
+    role_count = metrics.get("role_count")
+    coverage = metrics.get("coverage")
+    exception_count = metrics.get("exception_count")
+
+    was = (
+        f"Было: {_fmt_int(legacy_roles)} ролей."
+        if legacy_roles is not None
+        else ""
+    )
+    became_bits = []
+    if role_count is not None:
+        became_bits.append(f"{_fmt_int(role_count)} ролей")
+    if coverage is not None:
+        became_bits.append(f"покрытие {_fmt_pct(coverage)}")
+    if exception_count is not None:
+        became_bits.append(f"{_fmt_int(exception_count)} исключений")
+    became = "Стало: " + ", ".join(became_bits) + "." if became_bits else ""
+
+    lead = (was + " " + became).strip()
+    callout = (
+        "Роли, найденные по фактическому использованию, закрывают почти весь "
+        "доступ. Всё, что не влезло в роль, — это исключения: их не прячем, "
+        "каждое должно получить владельца и срок."
+    )
+    return lead, callout
+
+
 # --- текстовые выводы ---------------------------------------------------------
 
 def _act1_parts(analysis: dict[str, Any]) -> tuple[Any, str, str, str]:
@@ -577,6 +647,8 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
     sod_rows = _sod_table(analysis)
     quality_rows = _quality_table(analysis)
     metric_rows = _metric_table(analysis)
+    role_model_rows = _role_model_rows(analysis)
+    act4 = _act4_parts(analysis)
 
     peer_intro = (
         "Сравнение с коллегами по отделу и должности: число прав у каждого "
@@ -628,12 +700,28 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         + "</section>"
     )
 
+    if act4 is not None:
+        act4_lead, act4_callout = act4
+        sections.append(
+            '<section class="act" id="act-4">'
+            "<h2><span class=\"act-num\">Акт 4</span>Что было бы</h2>"
+            f'<p class="lead">{html.escape(act4_lead)}</p>'
+            f'<p class="callout">{html.escape(act4_callout)}</p>'
+            + _metric_table_html(role_model_rows)
+            + "</section>"
+        )
+
+    appendix_extra = ""
+    if role_model_rows:
+        appendix_extra = "<h3>Модель ролей</h3>" + _metric_table_html(role_model_rows)
+
     sections.append(
         '<section class="act" id="appendix">'
         "<h2><span class=\"act-num\">Приложение</span>Технические метрики</h2>"
         "<p>Цифры, на которых построен отчёт. Это не оценки модели, а прямые "
         "результаты запросов к базе.</p>"
         + _metric_table_html(metric_rows)
+        + appendix_extra
         + "<h3>Качество данных</h3>"
         + _table_html(_QUALITY_HEADERS, quality_rows)
         + hash_html
@@ -684,6 +772,8 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     sod_rows = _sod_table(analysis)
     quality_rows = _quality_table(analysis)
     metric_rows = _metric_table(analysis)
+    role_model_rows = _role_model_rows(analysis)
+    act4 = _act4_parts(analysis)
 
     peer_intro = (
         "Сравнение с коллегами по отделу и должности: число прав у каждого "
@@ -736,6 +826,15 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     else:
         blocks.append({"type": "paragraph", "text": "Нет данных."})
 
+    # Акт 4
+    if act4 is not None:
+        act4_lead, act4_callout = act4
+        blocks.append({"type": "heading", "text": "Акт 4. Что было бы"})
+        blocks.append({"type": "paragraph", "text": act4_lead})
+        blocks.append({"type": "paragraph", "text": act4_callout})
+        if role_model_rows:
+            blocks.append(_pdf_table(_METRIC_HEADERS, role_model_rows, _METRIC_WIDTHS))
+
     # Приложение
     blocks.append({"type": "heading", "text": "Приложение. Технические метрики"})
     blocks.append({
@@ -747,6 +846,10 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
         blocks.append(_pdf_table(_METRIC_HEADERS, metric_rows, _METRIC_WIDTHS))
     else:
         blocks.append({"type": "paragraph", "text": "Нет данных."})
+
+    if role_model_rows:
+        blocks.append({"type": "heading", "text": "Модель ролей"})
+        blocks.append(_pdf_table(_METRIC_HEADERS, role_model_rows, _METRIC_WIDTHS))
 
     blocks.append({"type": "heading", "text": "Качество данных"})
     if quality_rows:

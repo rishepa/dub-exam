@@ -12,7 +12,7 @@ import json
 import os
 import sys
 
-from . import analytics, report
+from . import analytics, miner, report
 from .db import connect
 from .generator import dataset_hash, generate
 from .ingest import ingest, quality_report
@@ -41,6 +41,7 @@ def run_demo(data_dir: str, db_path: str, out_dir: str, seed: int, num_users: in
         "peers": analytics.peer_group_deviations(db_path),
         "sod": analytics.sod_violations(db_path),
         "quality": quality,
+        "roles_model": miner.mine_roles(db_path),
         "generation": gen,
         "dataset_hash": dataset_hash(data_dir),
     }

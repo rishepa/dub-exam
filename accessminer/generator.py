@@ -472,28 +472,16 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
         status = u[6]
         if dept == "Бухгалтерия":
             sys_list = [AD, ONE_C, SAP, BANK]
-        elif uid in required_systems_by_uid:
-            sys_set = {AD} | required_systems_by_uid[uid]
-            candidates = DEPT_SYSTEMS[dept]
-            while len(sys_set) < 2:
-                sys_set.add(rng.choice(candidates))
-            sys_list = sorted(sys_set)
         else:
-            k = rng.randint(2, 4)
-            others = [s for s in DEPT_SYSTEMS[dept] if s != AD]
-            picked = rng.sample(others, min(k - 1, len(others)))
-            sys_list = sorted([AD] + picked)
+            # У всех сотрудников отдела — одни и те же системы: это даёт
+            # роль-майнингу чистые частые наборы. SoD-нарушителям добавляем
+            # требуемые системы (обычно они уже входят в набор отдела).
+            sys_list = sorted(set(DEPT_SYSTEMS[dept]) | required_systems_by_uid.get(uid, set()))
 
-        # Страховка: 2-4 системы, первая — AD.
+        # Страховка: AD всегда есть.
+        if AD not in sys_list:
+            sys_list = [AD] + sys_list
         sys_list = sorted(set(sys_list))
-        if len(sys_list) < 2:
-            for cand in DEPT_SYSTEMS[dept]:
-                if cand not in sys_list:
-                    sys_list.append(cand)
-                    break
-            sys_list = sorted(set(sys_list))
-        if len(sys_list) > 4:
-            sys_list = sys_list[:4]
 
         surname = u[1].split()[0]
         login_base = translit(surname)
@@ -526,6 +514,19 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
             thirteen_extra[uid] = eid
         outlier_rights = rng.sample(accounting_pool, min(31, len(accounting_pool)))
 
+    # --- Shared (department, title) templates ------------------------------
+    # Общий набор прав для каждой группы «отдел + должность»: именно это даёт
+    # роль-майнингу частые наборы с высоким покрытием. Индивидуальный шум —
+    # отдельно, в цикле ниже.
+    group_base: dict[tuple[str, str], list[int]] = {}
+    for dept in DEPT_NAMES:
+        if dept == "Бухгалтерия":
+            continue
+        pool = dept_pools[dept]
+        for title in TITLES[dept]:
+            base_n = min(4 + title_level(title), len(pool))
+            group_base[(dept, title)] = sorted(rng.sample(pool, base_n))
+
     # --- Assignments --------------------------------------------------------
     assignments: list[list[Any]] = []
     SOURCES = ["direct", "request", "onboarding", "migration", "access_review"]
@@ -545,8 +546,7 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
                 chosen = list(base_accounting)
         else:
             pool = [eid for eid in dept_pools[dept] if ent_system[eid] in sysmap]
-            base_n = min(2 + title_level(title), len(pool))
-            base = rng.sample(pool, base_n)
+            base = group_base[(dept, title)]
             base_set = set(base)
             remaining_pool = [eid for eid in pool if eid not in base_set]
             noise_n = min(rng.randint(0, 3), len(remaining_pool))
