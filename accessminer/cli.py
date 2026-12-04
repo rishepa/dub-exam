@@ -12,7 +12,7 @@ import json
 import os
 import sys
 
-from . import analytics, miner, report
+from . import analytics, miner, report, review
 from .db import connect
 from .generator import dataset_hash, generate
 from .ingest import ingest, quality_report
@@ -34,6 +34,8 @@ def run_demo(data_dir: str, db_path: str, out_dir: str, seed: int, num_users: in
     finally:
         conn.close()
 
+    roles_model = miner.mine_roles(db_path)
+
     analysis = {
         "summary": analytics.summary_numbers(db_path),
         "dead_access": analytics.dead_access_rate(db_path),
@@ -41,7 +43,8 @@ def run_demo(data_dir: str, db_path: str, out_dir: str, seed: int, num_users: in
         "peers": analytics.peer_group_deviations(db_path),
         "sod": analytics.sod_violations(db_path),
         "quality": quality,
-        "roles_model": miner.mine_roles(db_path),
+        "roles_model": roles_model,
+        "campaign": review.build_campaign(db_path, roles_model),
         "generation": gen,
         "dataset_hash": dataset_hash(data_dir),
     }

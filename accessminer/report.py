@@ -357,6 +357,58 @@ def _act4_parts(analysis: dict[str, Any]) -> tuple[str, str] | None:
     return lead, callout
 
 
+_CAMPAIGN_HEADERS = ["Сотрудник", "Отдел", "Право", "Система", "Владелец", "Срок"]
+
+
+def _campaign_rows(analysis: dict[str, Any]) -> list[list[str]]:
+    camp = _as_dict(analysis.get("campaign"))
+    summary = _as_dict(camp.get("summary"))
+    return [
+        ["К отзыву (не используются)", _fmt_int(summary.get("to_revoke"))],
+        ["Подтвердить у владельца (исключения)", _fmt_int(summary.get("to_confirm"))],
+        ["SoD-конфликты", _fmt_int(summary.get("sod_conflicts"))],
+        ["Всего решений в кампании", _fmt_int(summary.get("total_items"))],
+    ]
+
+
+def _confirm_table(analysis: dict[str, Any]) -> list[list[str]]:
+    camp = _as_dict(analysis.get("campaign"))
+    rows: list[list[str]] = []
+    for item in _as_list(camp.get("confirm_top")):
+        if not isinstance(item, dict):
+            continue
+        owner = item.get("owner")
+        rows.append([
+            _text(item.get("user_name")),
+            _text(item.get("department")),
+            _text(item.get("entitlement")),
+            _text(item.get("system")),
+            _text(owner) if owner else "нет владельца",
+            f"{_fmt_int(item.get('expires_in_days'))} дн.",
+        ])
+    return rows
+
+
+def _campaign_parts(analysis: dict[str, Any]) -> tuple[str, str] | None:
+    """Возвращает (lead, callout) кампании или None, если кампании нет."""
+    camp = _as_dict(analysis.get("campaign"))
+    if not camp:
+        return None
+    s = _as_dict(camp.get("summary"))
+    period = _text(camp.get("period"))
+    lead = (
+        f"Кампания {period}: {_fmt_int(s.get('total_items'))} решений — "
+        f"{_fmt_int(s.get('to_revoke'))} отозвать, "
+        f"{_fmt_int(s.get('to_confirm'))} подтвердить у владельца, "
+        f"{_fmt_int(s.get('sod_conflicts'))} устранить."
+    )
+    callout = (
+        "Мы ничего не отзываем сами: это рекомендации. Каждый пункт идёт "
+        "к владельцу, отзыв — руками через существующие процессы."
+    )
+    return lead, callout
+
+
 # --- текстовые выводы ---------------------------------------------------------
 
 def _act1_parts(analysis: dict[str, Any]) -> tuple[Any, str, str, str]:
@@ -649,6 +701,9 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
     metric_rows = _metric_table(analysis)
     role_model_rows = _role_model_rows(analysis)
     act4 = _act4_parts(analysis)
+    campaign = _campaign_parts(analysis)
+    campaign_rows = _campaign_rows(analysis)
+    confirm_rows = _confirm_table(analysis)
 
     peer_intro = (
         "Сравнение с коллегами по отделу и должности: число прав у каждого "
@@ -708,6 +763,19 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
             f'<p class="lead">{html.escape(act4_lead)}</p>'
             f'<p class="callout">{html.escape(act4_callout)}</p>'
             + _metric_table_html(role_model_rows)
+            + "</section>"
+        )
+
+    if campaign is not None:
+        campaign_lead, campaign_callout = campaign
+        sections.append(
+            '<section class="act" id="campaign">'
+            "<h2><span class=\"act-num\">Кампания</span>Подтверждение доступов</h2>"
+            f'<p class="lead">{html.escape(campaign_lead)}</p>'
+            f'<p class="callout">{html.escape(campaign_callout)}</p>'
+            + _metric_table_html(campaign_rows)
+            + "<h3>Исключения на подтверждение</h3>"
+            + _table_html(_CAMPAIGN_HEADERS, confirm_rows)
             + "</section>"
         )
 
@@ -774,6 +842,9 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     metric_rows = _metric_table(analysis)
     role_model_rows = _role_model_rows(analysis)
     act4 = _act4_parts(analysis)
+    campaign = _campaign_parts(analysis)
+    campaign_rows = _campaign_rows(analysis)
+    confirm_rows = _confirm_table(analysis)
 
     peer_intro = (
         "Сравнение с коллегами по отделу и должности: число прав у каждого "
@@ -834,6 +905,20 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
         blocks.append({"type": "paragraph", "text": act4_callout})
         if role_model_rows:
             blocks.append(_pdf_table(_METRIC_HEADERS, role_model_rows, _METRIC_WIDTHS))
+
+    # Кампания подтверждения
+    if campaign is not None:
+        campaign_lead, campaign_callout = campaign
+        blocks.append({"type": "heading", "text": "Кампания подтверждения доступов"})
+        blocks.append({"type": "paragraph", "text": campaign_lead})
+        blocks.append({"type": "paragraph", "text": campaign_callout})
+        if campaign_rows:
+            blocks.append(_pdf_table(_METRIC_HEADERS, campaign_rows, _METRIC_WIDTHS))
+        blocks.append({"type": "heading", "text": "Исключения на подтверждение"})
+        if confirm_rows:
+            blocks.append(_pdf_table(_CAMPAIGN_HEADERS, confirm_rows, [2.0, 1.6, 2.2, 1.4, 2.0, 0.8]))
+        else:
+            blocks.append({"type": "paragraph", "text": "Нет данных."})
 
     # Приложение
     blocks.append({"type": "heading", "text": "Приложение. Технические метрики"})
