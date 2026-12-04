@@ -128,6 +128,28 @@ def _level_ru(value: Any) -> str:
     return _LEVEL_RU.get(key, _text(value))
 
 
+_CRITICALITY_RU = {
+    "high": "высокая",
+    "medium": "средняя",
+    "low": "низкая",
+    "critical": "критичная",
+}
+
+_SEVERITY_RU = {
+    "high": "высокий",
+    "medium": "средний",
+    "low": "низкий",
+    "critical": "критический",
+}
+
+
+def _translated(value: Any, mapping: dict[str, str]) -> str:
+    if value is None or value == "":
+        return _DASH
+    text = str(value)
+    return mapping.get(text.lower(), text)
+
+
 # --- общие данные таблиц ------------------------------------------------------
 
 _USAGE_HEADERS = [
@@ -138,7 +160,7 @@ _USAGE_HEADERS = [
     "Критичность",
     "Последний раз использован",
 ]
-_USAGE_WIDTHS = [2.5, 1.8, 2.3, 1.6, 1.6, 1.7]
+_USAGE_WIDTHS = [2.5, 2.0, 2.1, 1.6, 1.6, 1.7]
 
 _PEER_HEADERS = [
     "Сотрудник",
@@ -150,8 +172,8 @@ _PEER_HEADERS = [
 ]
 _PEER_WIDTHS = [2.4, 1.7, 2.1, 0.9, 1.2, 1.2]
 
-_SOD_HEADERS = ["Сотрудник", "Отдел", "Право A", "Право B", "Severity"]
-_SOD_WIDTHS = [2.3, 1.7, 2.5, 2.5, 1.0]
+_SOD_HEADERS = ["Сотрудник", "Отдел", "Право A", "Право B", "Уровень"]
+_SOD_WIDTHS = [1.9, 1.45, 2.55, 2.55, 1.55]
 
 _QUALITY_HEADERS = ["Код проверки", "Уровень", "Описание", "Кол-во"]
 _QUALITY_WIDTHS = [2.7, 1.7, 3.4, 0.8]
@@ -170,7 +192,7 @@ def _usage_table(analysis: dict[str, Any]) -> list[list[str]]:
             _text(item.get("system")),
             _person(item.get("user_name"), item.get("account_login")),
             _text(item.get("department")),
-            _text(item.get("criticality")),
+            _translated(item.get("criticality"), _CRITICALITY_RU),
             _fmt_date(item.get("last_used_at")),
         ])
     return rows
@@ -202,7 +224,7 @@ def _sod_table(analysis: dict[str, Any]) -> list[list[str]]:
             _text(item.get("department")),
             _text(item.get("entitlement_a")),
             _text(item.get("entitlement_b")),
-            _text(item.get("severity")),
+            _translated(item.get("severity"), _SEVERITY_RU),
         ])
     return rows
 
@@ -282,15 +304,9 @@ def _act1_parts(analysis: dict[str, Any]) -> tuple[Any, str, str, str]:
         dead_count = summary.get("num_dead_assignments")
 
     if total is not None and dead_count is not None:
-        lead = (
-            f"Из {_fmt_int(total)} выдач {_fmt_int(dead_count)} не дали ни одного "
-            "события использования за 12 месяцев."
-        )
+        lead = f"Это {_fmt_int(dead_count)} из {_fmt_int(total)} выдач."
     elif rate is not None:
-        lead = (
-            "Доля выдач без единого события использования за 12 месяцев — "
-            f"{_fmt_pct(rate)}."
-        )
+        lead = "Расчёт — по всем выдачам за 12 месяцев."
     else:
         lead = "Данных о неиспользуемых выдачах недостаточно."
 
@@ -334,8 +350,8 @@ def _peer_conclusion(peers: list[Any]) -> str:
     if size is not None:
         prefix += f" ({_fmt_int(size)} чел.)"
     sentence = (
-        f"{prefix} у большинства — {median} прав, у {name} — {rights}. "
-        "Никто не проверял, зачем ему столько: это не обвинение, а вопрос "
+        f"{prefix} у большинства — {median} прав, {name} — {rights}. "
+        "Никто не проверял, зачем столько: это не обвинение, а вопрос "
         "к владельцу доступа."
     )
     if deviation != _DASH:
@@ -551,12 +567,8 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
       quality (список из ingest.quality_report).
     """
     analysis = _as_dict(analysis)
-    summary = _as_dict(analysis.get("summary"))
-    dead = _as_dict(analysis.get("dead_access"))
-    usage = _as_list(analysis.get("usage_gap"))
     peers = _as_list(analysis.get("peers"))
     sod = _as_list(analysis.get("sod"))
-    quality = _as_list(analysis.get("quality"))
 
     rate, hero_label, act1_lead, act1_context = _act1_parts(analysis)
 
