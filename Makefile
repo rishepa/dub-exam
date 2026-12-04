@@ -1,4 +1,4 @@
-.PHONY: demo dataset test clean
+.PHONY: demo dataset gui test clean
 
 PY := python3
 
@@ -7,6 +7,9 @@ demo:
 
 dataset:
 	$(PY) -m accessminer generate
+
+gui:
+	$(PY) -m accessminer gui
 
 test:
 	$(PY) -m unittest discover -s tests -v

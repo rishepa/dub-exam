@@ -68,12 +68,19 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--seed", type=int, default=DEFAULT_SEED)
     p_gen.add_argument("--users", type=int, default=DEFAULT_USERS)
 
+    sub.add_parser("gui", help="Графический интерфейс (tkinter)")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "generate":
         gen = generate(args.data_dir, seed=args.seed, num_users=args.users)
         print(json.dumps(gen, ensure_ascii=False, indent=2))
         return 0
+
+    if args.cmd == "gui":
+        from .gui import main as gui_main
+
+        return gui_main()
 
     result = run_demo(args.data_dir, args.db, args.out_dir, DEFAULT_SEED, DEFAULT_USERS)
     print(json.dumps({"summary": result["analysis"]["summary"], "paths": result["paths"]}, ensure_ascii=False, indent=2))
