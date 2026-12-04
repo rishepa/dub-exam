@@ -6,14 +6,537 @@
   3) «Разделение обязанностей» — SoD-нарушения.
   Приложение — технические метрики (summary_numbers) + quality_report.
 
-HTML должен быть автономным (инлайн-стили), читаемым, экспортируемым в PDF.
+HTML автономный (инлайн-стили), без внешних ресурсов и JavaScript.
 """
 
 from __future__ import annotations
 
+import html
+import os
 from typing import Any
 
 from . import pdf
+
+# --- форматирование -----------------------------------------------------------
+
+_DASH = "—"
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _text(value: Any, default: str = _DASH) -> str:
+    if value is None or value == "":
+        return default
+    return str(value)
+
+
+def _fmt_int(value: Any) -> str:
+    if value is None or value == "":
+        return _DASH
+    try:
+        number = int(round(float(value)))
+    except (TypeError, ValueError):
+        return str(value)
+    return f"{number:,}".replace(",", " ")
+
+
+def _fmt_number(value: Any) -> str:
+    """Целое — с пробелами между разрядами, дробное — с одним знаком после запятой."""
+    if value is None or value == "":
+        return _DASH
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if number.is_integer():
+        return _fmt_int(number)
+    return f"{number:.1f}".replace(".", ",")
+
+
+def _fmt_signed(value: Any) -> str:
+    if value is None or value == "":
+        return _DASH
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if number.is_integer():
+        return f"{int(number):+d}"
+    return f"{number:+.1f}".replace(".", ",")
+
+
+def _fmt_pct(value: Any) -> str:
+    """Доля 0..1 -> «40,1 %». Если значение уже в процентах, не умножаем повторно."""
+    if value is None or value == "":
+        return _DASH
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if abs(number) <= 1.0:
+        number *= 100.0
+    return f"{number:.1f}".replace(".", ",") + "%"
+
+
+def _fmt_date(value: Any) -> str:
+    """ISO-дата -> «ДД.ММ.ГГГГ»; отсутствие даты — «никогда»."""
+    if value is None or value == "":
+        return "никогда"
+    text = str(value)
+    date_part = text[:10]
+    parts = date_part.split("-")
+    if len(parts) == 3 and all(p.isdigit() for p in parts):
+        return f"{parts[2]}.{parts[1]}.{parts[0]}"
+    return text
+
+
+def _person(user_name: Any, account_login: Any) -> str:
+    name = _text(user_name)
+    login = _text(account_login)
+    if name == _DASH and login == _DASH:
+        return _DASH
+    if name == _DASH:
+        return login
+    if login == _DASH:
+        return name
+    return f"{name} ({login})"
+
+
+def _group_label(department: Any, title: Any) -> str:
+    dept = _text(department)
+    position = _text(title)
+    if dept != _DASH and position != _DASH:
+        return f"{dept} / {position}"
+    return dept if dept != _DASH else position
+
+
+_LEVEL_RU = {
+    "error": "ошибка",
+    "warning": "предупреждение",
+    "info": "информация",
+}
+
+
+def _level_ru(value: Any) -> str:
+    key = str(value).lower() if value is not None else ""
+    return _LEVEL_RU.get(key, _text(value))
+
+
+# --- общие данные таблиц ------------------------------------------------------
+
+_USAGE_HEADERS = [
+    "Доступ",
+    "Система",
+    "Кому выдан",
+    "Отдел",
+    "Критичность",
+    "Последний раз использован",
+]
+_USAGE_WIDTHS = [2.5, 1.8, 2.3, 1.6, 1.6, 1.7]
+
+_PEER_HEADERS = [
+    "Сотрудник",
+    "Отдел",
+    "Должность",
+    "Прав",
+    "Медиана группы",
+    "Отклонение",
+]
+_PEER_WIDTHS = [2.4, 1.7, 2.1, 0.9, 1.2, 1.2]
+
+_SOD_HEADERS = ["Сотрудник", "Отдел", "Право A", "Право B", "Severity"]
+_SOD_WIDTHS = [2.3, 1.7, 2.5, 2.5, 1.0]
+
+_QUALITY_HEADERS = ["Код проверки", "Уровень", "Описание", "Кол-во"]
+_QUALITY_WIDTHS = [2.7, 1.7, 3.4, 0.8]
+
+_METRIC_HEADERS = ["Метрика", "Значение"]
+_METRIC_WIDTHS = [3.6, 2.0]
+
+
+def _usage_table(analysis: dict[str, Any]) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for item in _as_list(analysis.get("usage_gap")):
+        if not isinstance(item, dict):
+            continue
+        rows.append([
+            _text(item.get("entitlement")),
+            _text(item.get("system")),
+            _person(item.get("user_name"), item.get("account_login")),
+            _text(item.get("department")),
+            _text(item.get("criticality")),
+            _fmt_date(item.get("last_used_at")),
+        ])
+    return rows
+
+
+def _peer_table(analysis: dict[str, Any]) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for item in _as_list(analysis.get("peers")):
+        if not isinstance(item, dict):
+            continue
+        rows.append([
+            _text(item.get("user_name")),
+            _text(item.get("department")),
+            _text(item.get("title")),
+            _fmt_int(item.get("rights")),
+            _fmt_number(item.get("group_median")),
+            _fmt_signed(item.get("deviation")),
+        ])
+    return rows
+
+
+def _sod_table(analysis: dict[str, Any]) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for item in _as_list(analysis.get("sod")):
+        if not isinstance(item, dict):
+            continue
+        rows.append([
+            _text(item.get("user_name")),
+            _text(item.get("department")),
+            _text(item.get("entitlement_a")),
+            _text(item.get("entitlement_b")),
+            _text(item.get("severity")),
+        ])
+    return rows
+
+
+def _quality_table(analysis: dict[str, Any]) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for item in _as_list(analysis.get("quality")):
+        if not isinstance(item, dict):
+            continue
+        rows.append([
+            _text(item.get("check")),
+            _level_ru(item.get("level")),
+            _text(item.get("message")),
+            _fmt_int(item.get("count")),
+        ])
+    return rows
+
+
+def _metric_table(analysis: dict[str, Any]) -> list[list[str]]:
+    summary = _as_dict(analysis.get("summary"))
+    dead = _as_dict(analysis.get("dead_access"))
+
+    known = [
+        ("num_employees", "Сотрудников"),
+        ("num_active_employees", "Активных сотрудников"),
+        ("num_terminated_employees", "Уволенных сотрудников"),
+        ("num_systems", "Систем"),
+        ("num_roles", "Ролей"),
+        ("num_entitlements", "Прав (entitlement)"),
+        ("num_assignments", "Выдач доступа"),
+        ("num_total_assignments", "Всего выдач"),
+        ("num_dead_assignments", "Выдач без использования"),
+        ("dead_access_rate", "Доля неиспользуемых выдач"),
+    ]
+
+    # dead_access — первичный источник для этих трёх метрик.
+    covered: set[str] = set()
+    if dead.get("total") is not None:
+        covered.add("num_total_assignments")
+    if dead.get("dead") is not None:
+        covered.add("num_dead_assignments")
+    if dead.get("rate") is not None:
+        covered.add("dead_access_rate")
+
+    rows: list[list[str]] = []
+    for key, label in known:
+        if key in covered or key not in summary or summary[key] is None:
+            continue
+        value = summary[key]
+        rows.append([label, _fmt_pct(value) if key.endswith("rate") else _fmt_int(value)])
+
+    if dead:
+        if dead.get("total") is not None:
+            rows.append(["Проверено выдач", _fmt_int(dead.get("total"))])
+        if dead.get("dead") is not None:
+            rows.append(["Без единого использования", _fmt_int(dead.get("dead"))])
+        if dead.get("rate") is not None:
+            rows.append(["Доля неиспользуемых выдач", _fmt_pct(dead.get("rate"))])
+
+    return rows
+
+
+# --- текстовые выводы ---------------------------------------------------------
+
+def _act1_parts(analysis: dict[str, Any]) -> tuple[Any, str, str, str]:
+    summary = _as_dict(analysis.get("summary"))
+    dead = _as_dict(analysis.get("dead_access"))
+
+    rate = dead.get("rate")
+    if rate is None:
+        rate = summary.get("dead_access_rate")
+    total = dead.get("total")
+    if total is None:
+        total = summary.get("num_total_assignments")
+    dead_count = dead.get("dead")
+    if dead_count is None:
+        dead_count = summary.get("num_dead_assignments")
+
+    if total is not None and dead_count is not None:
+        lead = (
+            f"Из {_fmt_int(total)} выдач {_fmt_int(dead_count)} не дали ни одного "
+            "события использования за 12 месяцев."
+        )
+    elif rate is not None:
+        lead = (
+            "Доля выдач без единого события использования за 12 месяцев — "
+            f"{_fmt_pct(rate)}."
+        )
+    else:
+        lead = "Данных о неиспользуемых выдачах недостаточно."
+
+    if rate is None:
+        label = "нет данных о доле неиспользуемых выдач"
+    else:
+        label = "выдач не использовались ни разу за 12 месяцев"
+
+    return rate, label, lead, _context_line(summary)
+
+
+def _context_line(summary: dict[str, Any]) -> str:
+    parts = [
+        ("num_employees", "сотрудников"),
+        ("num_systems", "систем"),
+        ("num_roles", "ролей"),
+        ("num_assignments", "выдач"),
+    ]
+    bits = []
+    for key, noun in parts:
+        value = summary.get(key)
+        if value is not None:
+            bits.append(f"{_fmt_int(value)} {noun}")
+    if not bits:
+        return ""
+    return "В демо-датасете: " + ", ".join(bits) + "."
+
+
+def _peer_conclusion(peers: list[Any]) -> str:
+    if not peers:
+        return "Сравнивать не с чем: в данных нет групп с несколькими сотрудниками."
+    top = peers[0] if isinstance(peers[0], dict) else {}
+    name = _text(top.get("user_name"))
+    group = _group_label(top.get("department"), top.get("title"))
+    median = _fmt_number(top.get("group_median"))
+    rights = _fmt_int(top.get("rights"))
+    size = top.get("group_size")
+    deviation = _fmt_signed(top.get("deviation"))
+
+    prefix = f"В группе «{group}»"
+    if size is not None:
+        prefix += f" ({_fmt_int(size)} чел.)"
+    sentence = (
+        f"{prefix} у большинства — {median} прав, у {name} — {rights}. "
+        "Никто не проверял, зачем ему столько: это не обвинение, а вопрос "
+        "к владельцу доступа."
+    )
+    if deviation != _DASH:
+        sentence += f" Отклонение от медианы: {deviation}."
+    return sentence
+
+
+def _sod_conclusion(sod: list[Any]) -> str:
+    if not sod:
+        return "Нарушений разделения обязанностей не обнаружено."
+    return (
+        f"Найдено {len(sod)} пересечений: у каждого сотрудника на сегодня есть "
+        "оба права из несовместимой пары. Это факт из выгрузки, а не гипотеза."
+    )
+
+
+# --- HTML ---------------------------------------------------------------------
+
+_STYLE = """
+:root {
+  --ink: #1d2939;
+  --muted: #667085;
+  --line: #d0d5dd;
+  --bg: #f2f4f7;
+  --card: #ffffff;
+  --accent: #b42318;
+  --accent-bg: #fef3f2;
+  --blue: #344054;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.55;
+}
+.report { max-width: 1040px; margin: 0 auto; padding: 36px 24px 64px; }
+.masthead { margin-bottom: 28px; }
+.eyebrow {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+h1 {
+  margin: 8px 0 10px;
+  font-size: 32px;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+.subtitle { margin: 0; color: var(--muted); font-size: 15px; }
+section.act {
+  margin: 0 0 22px;
+  padding: 28px 30px 30px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+section.act h2 {
+  margin: 0 0 18px;
+  font-size: 23px;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+section.act h3 {
+  margin: 24px 0 12px;
+  font-size: 18px;
+  line-height: 1.3;
+}
+.act-num {
+  display: inline-block;
+  margin-right: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  vertical-align: 3px;
+}
+.hero { margin: 4px 0 18px; }
+.hero-value {
+  color: var(--accent);
+  font-size: 76px;
+  font-weight: 800;
+  line-height: 0.95;
+  letter-spacing: -0.04em;
+}
+.hero-label { margin-top: 8px; color: var(--blue); font-size: 18px; font-weight: 600; }
+p { margin: 0 0 12px; }
+.lead { font-size: 17px; }
+.muted { color: var(--muted); }
+.callout {
+  margin: 16px 0 20px;
+  padding: 14px 16px;
+  background: var(--accent-bg);
+  border-left: 4px solid var(--accent);
+  border-radius: 0 6px 6px 0;
+  font-size: 16px;
+}
+.empty {
+  margin: 14px 0 0;
+  padding: 14px 16px;
+  color: var(--muted);
+  background: #f9fafb;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+}
+.table-wrap { margin-top: 16px; overflow-x: auto; }
+table.data { width: 100%; border-collapse: collapse; font-size: 14px; }
+table.data th {
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-align: left;
+  text-transform: uppercase;
+  border-bottom: 2px solid var(--line);
+  white-space: nowrap;
+}
+table.data td { padding: 9px 10px; border-bottom: 1px solid #eaecf0; vertical-align: top; }
+table.data tbody tr:last-child td { border-bottom: none; }
+table.data tbody tr:nth-child(even) { background: #fbfcfd; }
+.metric-table td:last-child, .metric-table th:last-child { text-align: right; white-space: nowrap; }
+.foot {
+  margin-top: 26px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+code {
+  padding: 1px 5px;
+  background: #f2f4f7;
+  border-radius: 4px;
+  font-size: 12px;
+  word-break: break-all;
+}
+@media (max-width: 640px) {
+  .report { padding: 20px 14px 40px; }
+  section.act { padding: 20px 18px 22px; }
+  h1 { font-size: 26px; }
+  .hero-value { font-size: 58px; }
+}
+@media print {
+  @page { size: A4; margin: 14mm; }
+  body { background: #fff; font-size: 10pt; }
+  .report { max-width: none; padding: 0; }
+  section.act {
+    margin: 0 0 14pt;
+    padding: 0 0 12pt;
+    border: none;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    break-inside: auto;
+  }
+  section.act h2 { font-size: 16pt; }
+  .hero-value { font-size: 44pt; }
+  .table-wrap { overflow: visible; }
+  table.data { font-size: 8.5pt; }
+  table.data thead { display: table-header-group; }
+  table.data tr { break-inside: avoid; }
+  .foot { margin-top: 12pt; }
+}
+"""
+
+
+def _table_html(headers: list[str], rows: list[list[str]], css_class: str = "data") -> str:
+    if not rows:
+        return '<p class="empty">Нет данных.</p>'
+    head = "".join(f"<th scope=\"col\">{html.escape(h)}</th>" for h in headers)
+    body_lines = []
+    for row in rows:
+        cells = "".join(f"<td>{html.escape(cell)}</td>" for cell in row)
+        body_lines.append(f"<tr>{cells}</tr>")
+    return (
+        '<div class="table-wrap">'
+        f'<table class="{css_class}">'
+        f"<thead><tr>{head}</tr></thead>"
+        f"<tbody>{''.join(body_lines)}</tbody>"
+        "</table></div>"
+    )
+
+
+def _metric_table_html(rows: list[list[str]]) -> str:
+    if not rows:
+        return '<p class="empty">Нет данных.</p>'
+    head = "".join(f"<th scope=\"col\">{html.escape(h)}</th>" for h in _METRIC_HEADERS)
+    body = "".join(
+        f"<tr><td>{html.escape(row[0])}</td><td>{html.escape(row[1])}</td></tr>"
+        for row in rows
+    )
+    return (
+        '<div class="table-wrap">'
+        '<table class="data metric-table">'
+        f"<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
+    )
 
 
 def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
@@ -21,16 +544,224 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
 
     `analysis` — dict, содержащий ключи:
       summary (результат analytics.summary_numbers),
+      dead_access (результат analytics.dead_access_rate),
       usage_gap (список из usage_gap_report),
       peers (список из peer_group_deviations),
       sod (список из sod_violations),
       quality (список из ingest.quality_report).
     """
-    raise NotImplementedError
+    analysis = _as_dict(analysis)
+    summary = _as_dict(analysis.get("summary"))
+    dead = _as_dict(analysis.get("dead_access"))
+    usage = _as_list(analysis.get("usage_gap"))
+    peers = _as_list(analysis.get("peers"))
+    sod = _as_list(analysis.get("sod"))
+    quality = _as_list(analysis.get("quality"))
+
+    rate, hero_label, act1_lead, act1_context = _act1_parts(analysis)
+
+    usage_rows = _usage_table(analysis)
+    peer_rows = _peer_table(analysis)
+    sod_rows = _sod_table(analysis)
+    quality_rows = _quality_table(analysis)
+    metric_rows = _metric_table(analysis)
+
+    peer_intro = (
+        "Сравнение с коллегами по отделу и должности: число прав у каждого "
+        "против медианы его группы."
+    )
+    if len(peer_rows) > 1:
+        peer_intro += (
+            f" Показаны {len(peer_rows)} сотрудников с наибольшим отклонением."
+        )
+    peer_conclusion = _peer_conclusion(peers)
+    sod_conclusion = _sod_conclusion(sod)
+
+    dataset_hash = _text(analysis.get("dataset_hash"), default="")
+    hash_html = (
+        f'<p class="muted">SHA-256 датасета: <code>{html.escape(dataset_hash)}</code></p>'
+        if dataset_hash
+        else ""
+    )
+
+    sections: list[str] = []
+
+    sections.append(
+        '<section class="act" id="act-1">'
+        "<h2><span class=\"act-num\">Акт 1</span>Удар</h2>"
+        '<div class="hero">'
+        f'<div class="hero-value">{html.escape(_fmt_pct(rate))}</div>'
+        f'<div class="hero-label">{html.escape(hero_label)}</div>'
+        "</div>"
+        f'<p class="lead">{html.escape(act1_lead)}</p>'
+        + (f'<p class="muted">{html.escape(act1_context)}</p>' if act1_context else "")
+        + _table_html(_USAGE_HEADERS, usage_rows)
+        + "</section>"
+    )
+
+    sections.append(
+        '<section class="act" id="act-2">'
+        "<h2><span class=\"act-num\">Акт 2</span>Почему так вышло</h2>"
+        f"<p>{html.escape(peer_intro)}</p>"
+        f'<p class="callout">{html.escape(peer_conclusion)}</p>'
+        + _table_html(_PEER_HEADERS, peer_rows)
+        + "</section>"
+    )
+
+    sections.append(
+        '<section class="act" id="act-3">'
+        "<h2><span class=\"act-num\">Акт 3</span>Разделение обязанностей</h2>"
+        f'<p class="callout">{html.escape(sod_conclusion)}</p>'
+        + _table_html(_SOD_HEADERS, sod_rows)
+        + "</section>"
+    )
+
+    sections.append(
+        '<section class="act" id="appendix">'
+        "<h2><span class=\"act-num\">Приложение</span>Технические метрики</h2>"
+        "<p>Цифры, на которых построен отчёт. Это не оценки модели, а прямые "
+        "результаты запросов к базе.</p>"
+        + _metric_table_html(metric_rows)
+        + "<h3>Качество данных</h3>"
+        + _table_html(_QUALITY_HEADERS, quality_rows)
+        + hash_html
+        + "</section>"
+    )
+
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="ru">\n'
+        "<head>\n"
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        "<title>AccessMiner — отчёт о правах доступа</title>\n"
+        f"<style>{_STYLE}</style>\n"
+        "</head>\n"
+        "<body>\n"
+        '<main class="report">\n'
+        "<header class=\"masthead\">\n"
+        '<div class="eyebrow">AccessMiner · демонстрационный отчёт</div>\n'
+        "<h1>Права доступа: что не используется и почему</h1>\n"
+        '<p class="subtitle">Синтетический датасет, воспроизводимый прогон. '
+        "Только чтение, без изменения данных.</p>\n"
+        "</header>\n"
+        + "\n".join(sections)
+        + "\n<footer class=\"foot\">Данные в отчёте синтетические. "
+        "Отчёт сформирован автоматически, без внешних ресурсов.</footer>\n"
+        "</main>\n"
+        "</body>\n"
+        "</html>\n"
+    )
+
+
+# --- PDF ----------------------------------------------------------------------
+
+def _pdf_table(headers: list[str], rows: list[list[str]], widths: list[float]) -> dict[str, Any]:
+    return {"type": "table", "headers": headers, "rows": rows, "widths": widths}
+
+
+def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    analysis = _as_dict(analysis)
+    peers = _as_list(analysis.get("peers"))
+    sod = _as_list(analysis.get("sod"))
+
+    rate, _hero_label, act1_lead, act1_context = _act1_parts(analysis)
+
+    usage_rows = _usage_table(analysis)
+    peer_rows = _peer_table(analysis)
+    sod_rows = _sod_table(analysis)
+    quality_rows = _quality_table(analysis)
+    metric_rows = _metric_table(analysis)
+
+    peer_intro = (
+        "Сравнение с коллегами по отделу и должности: число прав у каждого "
+        "против медианы его группы."
+    )
+    if len(peer_rows) > 1:
+        peer_intro += f" Показаны {len(peer_rows)} сотрудников с наибольшим отклонением."
+    peer_conclusion = _peer_conclusion(peers)
+    sod_conclusion = _sod_conclusion(sod)
+    dataset_hash = _text(analysis.get("dataset_hash"), default="")
+
+    blocks: list[dict[str, Any]] = [
+        {"type": "title", "text": "AccessMiner — отчёт о правах доступа"},
+        {
+            "type": "paragraph",
+            "text": "Синтетический датасет, воспроизводимый прогон. "
+                    "Только чтение, без изменения данных.",
+        },
+    ]
+
+    # Акт 1
+    blocks.append({"type": "heading", "text": "Акт 1. Удар"})
+    act1_headline = (
+        f"{_fmt_pct(rate)} выдач не использовались ни разу за 12 месяцев. "
+        if rate is not None
+        else ""
+    )
+    blocks.append({"type": "paragraph", "text": act1_headline + act1_lead})
+    if act1_context:
+        blocks.append({"type": "paragraph", "text": act1_context})
+    if usage_rows:
+        blocks.append(_pdf_table(_USAGE_HEADERS, usage_rows, _USAGE_WIDTHS))
+    else:
+        blocks.append({"type": "paragraph", "text": "Нет данных."})
+
+    # Акт 2
+    blocks.append({"type": "heading", "text": "Акт 2. Почему так вышло"})
+    blocks.append({"type": "paragraph", "text": peer_intro})
+    blocks.append({"type": "paragraph", "text": peer_conclusion})
+    if peer_rows:
+        blocks.append(_pdf_table(_PEER_HEADERS, peer_rows, _PEER_WIDTHS))
+    else:
+        blocks.append({"type": "paragraph", "text": "Нет данных."})
+
+    # Акт 3
+    blocks.append({"type": "heading", "text": "Акт 3. Разделение обязанностей"})
+    blocks.append({"type": "paragraph", "text": sod_conclusion})
+    if sod_rows:
+        blocks.append(_pdf_table(_SOD_HEADERS, sod_rows, _SOD_WIDTHS))
+    else:
+        blocks.append({"type": "paragraph", "text": "Нет данных."})
+
+    # Приложение
+    blocks.append({"type": "heading", "text": "Приложение. Технические метрики"})
+    blocks.append({
+        "type": "paragraph",
+        "text": "Цифры, на которых построен отчёт. Это не оценки модели, "
+                "а прямые результаты запросов к базе.",
+    })
+    if metric_rows:
+        blocks.append(_pdf_table(_METRIC_HEADERS, metric_rows, _METRIC_WIDTHS))
+    else:
+        blocks.append({"type": "paragraph", "text": "Нет данных."})
+
+    blocks.append({"type": "heading", "text": "Качество данных"})
+    if quality_rows:
+        blocks.append(_pdf_table(_QUALITY_HEADERS, quality_rows, _QUALITY_WIDTHS))
+    else:
+        blocks.append({"type": "paragraph", "text": "Нет данных."})
+
+    if dataset_hash:
+        blocks.append({"type": "paragraph", "text": f"SHA-256 датасета: {dataset_hash}"})
+
+    return blocks
 
 
 def write_report(output_dir: str, analysis: dict[str, Any], db_path: str) -> dict[str, str]:
     """Собрать отчёт, записать HTML и PDF в `output_dir`.
     Вернуть {"html": путь, "pdf": путь}.
     """
-    raise NotImplementedError
+    os.makedirs(output_dir, exist_ok=True)
+    output_dir = os.path.abspath(output_dir)
+
+    html_path = os.path.join(output_dir, "отчет.html")
+    pdf_path = os.path.join(output_dir, "отчет.pdf")
+
+    html_report = build_html_report(analysis, db_path)
+    with open(html_path, "w", encoding="utf-8") as fh:
+        fh.write(html_report)
+
+    pdf.render_pdf(_build_pdf_blocks(analysis), pdf_path)
+
+    return {"html": html_path, "pdf": pdf_path}
