@@ -46,19 +46,19 @@ def run_pipeline(
     os.makedirs(data_dir, exist_ok=True)
     os.makedirs(out_dir, exist_ok=True)
 
-    progress("1/6 · Генерация синтетического датасета…")
+    progress("1/6. Генерация синтетического датасета…")
     gen = generate(data_dir, seed=seed, num_users=num_users)
     progress(
         f"    сотрудников {gen.get('num_users')}, систем {gen.get('num_systems')}, "
         f"прав {gen.get('num_entitlements')}, выдач {gen.get('num_assignments')}"
     )
 
-    progress("2/6 · Загрузка CSV в SQLite…")
+    progress("2/6. Загрузка CSV в SQLite…")
     ing = ingest(data_dir, db_path)
     total_rows = sum(int(v) for v in ing["counts"].values())
     progress(f"    загружено таблиц {len(ing['counts'])}, строк {total_rows}")
 
-    progress("3/6 · Аналитика: dead access, peer groups, SoD…")
+    progress("3/6. Аналитика: неиспользуемые права, группы, SoD…")
     summary = analytics.summary_numbers(db_path)
     dead = analytics.dead_access_rate(db_path)
     usage_gap = analytics.usage_gap_report(db_path)
@@ -71,10 +71,10 @@ def run_pipeline(
     finally:
         conn.close()
 
-    progress("4/6 · Role mining (Apriori + MDL)…")
+    progress("4/6. Поиск ролей (Apriori и MDL)…")
     roles_model = miner.mine_roles(db_path)
 
-    progress("5/6 · Кампания подтверждения доступов…")
+    progress("5/6. Кампания подтверждения доступов…")
     campaign = review.build_campaign(db_path, roles_model)
 
     analysis = {
@@ -90,7 +90,7 @@ def run_pipeline(
         "dataset_hash": dataset_hash(data_dir),
     }
 
-    progress("6/6 · Сборка отчёта (HTML + PDF)…")
+    progress("6/6. Сборка отчёта (HTML и PDF)…")
     paths = report.write_report(out_dir, analysis, db_path)
 
     return analysis, paths
@@ -125,7 +125,7 @@ class AccessMinerApp:
         self.running = False
         self.paths: dict[str, str] | None = None
 
-        root.title("AccessMiner — учёт прав доступа")
+        root.title("AccessMiner: учёт прав доступа")
         root.geometry("980x720")
         root.minsize(860, 620)
 
@@ -202,7 +202,7 @@ class AccessMinerApp:
         )
         ttk.Label(
             header,
-            text="Учёт прав доступа · роль-майнинг и реинжиниринг доступа",
+            text="Учёт прав доступа",
             style="Subtitle.TLabel",
         ).pack(anchor="w")
 
@@ -243,7 +243,7 @@ class AccessMinerApp:
         actions.grid(row=2, column=0, columnspan=6, sticky="w", padx=10, pady=10)
         self.run_btn = ttk.Button(
             actions,
-            text="▶  Запустить анализ",
+            text="Запустить анализ",
             style="Accent.TButton",
             command=self._start,
         )
@@ -441,8 +441,8 @@ class AccessMinerApp:
             ("Покрытие модели ролей", _fmt_pct(rm.get("coverage"))),
             ("Найдено ролей", _fmt_int(rm.get("role_count"))),
             ("Исключений вне ролей", _fmt_int(rm.get("exception_count"))),
-            ("MDL score", _fmt_int(rm.get("mdl_score"))),
-            ("К отзыву (dead access)", _fmt_int(campaign.get("to_revoke"))),
+            ("MDL-оценка", _fmt_int(rm.get("mdl_score"))),
+            ("К отзыву (не используются)", _fmt_int(campaign.get("to_revoke"))),
             ("Подтвердить у владельца", _fmt_int(campaign.get("to_confirm"))),
             ("SoD-конфликтов", _fmt_int(campaign.get("sod_conflicts"))),
         ]

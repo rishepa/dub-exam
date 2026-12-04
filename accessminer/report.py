@@ -1,10 +1,12 @@
-"""Отрисовка отчёта: HTML + экспорт в PDF.
+"""Отрисовка отчёта: HTML и экспорт в PDF.
 
-Три «экрана» + приложение:
-  1) «Удар» — одно число + таблица неиспользуемых доступов (usage_gap_report).
-  2) «Почему так вышло» — peer group отклонения.
-  3) «Разделение обязанностей» — SoD-нарушения.
-  Приложение — технические метрики (summary_numbers) + quality_report.
+Разделы:
+  1) неиспользуемые права (usage_gap_report);
+  2) отклонения от группы (peer_group_deviations);
+  3) разделение обязанностей (sod_violations);
+  4) модель ролей (miner.mine_roles);
+  5) кампания подтверждения (review.build_campaign);
+  приложение: технические метрики и качество данных.
 
 HTML автономный (инлайн-стили), без внешних ресурсов и JavaScript.
 """
@@ -44,6 +46,23 @@ def _fmt_int(value: Any) -> str:
     except (TypeError, ValueError):
         return str(value)
     return f"{number:,}".replace(",", " ")
+
+
+def _plural(count: Any, one: str, few: str, many: str) -> str:
+    """Русская форма существительного после числительного."""
+    try:
+        number = abs(int(count))
+    except (TypeError, ValueError):
+        return many
+    tail = number % 100
+    if 11 <= tail <= 19:
+        return many
+    tail %= 10
+    if tail == 1:
+        return one
+    if 2 <= tail <= 4:
+        return few
+    return many
 
 
 def _fmt_number(value: Any) -> str:
@@ -158,7 +177,7 @@ _USAGE_HEADERS = [
     "Кому выдан",
     "Отдел",
     "Критичность",
-    "Последний раз использован",
+    "Последнее использование",
 ]
 _USAGE_WIDTHS = [2.5, 2.0, 2.1, 1.6, 1.6, 1.7]
 
@@ -253,7 +272,7 @@ def _metric_table(analysis: dict[str, Any]) -> list[list[str]]:
         ("num_terminated_employees", "Уволенных сотрудников"),
         ("num_systems", "Систем"),
         ("num_roles", "Ролей"),
-        ("num_entitlements", "Прав (entitlement)"),
+        ("num_entitlements", "Прав доступа"),
         ("num_assignments", "Выдач доступа"),
         ("num_total_assignments", "Всего выдач"),
         ("num_dead_assignments", "Выдач без использования"),
@@ -288,17 +307,17 @@ def _metric_table(analysis: dict[str, Any]) -> list[list[str]]:
 
 
 _ROLE_METRIC_LABELS = [
-    ("coverage", "Покрытие (coverage)"),
-    ("excess", "Избыточность (excess)"),
+    ("coverage", "Покрытие доступа"),
+    ("excess", "Избыточность"),
     ("role_count", "Число ролей"),
     ("exception_count", "Число исключений"),
-    ("mdl_score", "MDL score"),
+    ("mdl_score", "MDL-оценка"),
     ("dead_access_rate", "Доля неиспользуемых выдач"),
 ]
 
 
 def _role_model_rows(analysis: dict[str, Any]) -> list[list[str]]:
-    """Строки «было/стало» для модели ролей (Акт 4 + приложение)."""
+    """Строки «было/стало» для модели ролей (раздел 4 и приложение)."""
     rm = _as_dict(analysis.get("roles_model"))
     if not rm:
         return []
@@ -335,24 +354,31 @@ def _act4_parts(analysis: dict[str, Any]) -> tuple[str, str] | None:
     exception_count = metrics.get("exception_count")
 
     was = (
-        f"Было: {_fmt_int(legacy_roles)} ролей."
+        f"Было: {_fmt_int(legacy_roles)} "
+        f"{_plural(legacy_roles, 'роль', 'роли', 'ролей')}."
         if legacy_roles is not None
         else ""
     )
     became_bits = []
     if role_count is not None:
-        became_bits.append(f"{_fmt_int(role_count)} ролей")
+        became_bits.append(
+            f"{_fmt_int(role_count)} "
+            f"{_plural(role_count, 'роль', 'роли', 'ролей')}"
+        )
     if coverage is not None:
         became_bits.append(f"покрытие {_fmt_pct(coverage)}")
     if exception_count is not None:
-        became_bits.append(f"{_fmt_int(exception_count)} исключений")
+        became_bits.append(
+            f"{_fmt_int(exception_count)} "
+            f"{_plural(exception_count, 'исключение', 'исключения', 'исключений')}"
+        )
     became = "Стало: " + ", ".join(became_bits) + "." if became_bits else ""
 
     lead = (was + " " + became).strip()
     callout = (
-        "Роли, найденные по фактическому использованию, закрывают почти весь "
-        "доступ. Всё, что не влезло в роль, — это исключения: их не прячем, "
-        "каждое должно получить владельца и срок."
+        "Найденные роли покрывают большую часть фактического доступа. "
+        "Остальные пары (сотрудник и право) становятся исключениями. "
+        "Исключение не скрывают: для него назначают владельца и срок."
     )
     return lead, callout
 
@@ -397,14 +423,14 @@ def _campaign_parts(analysis: dict[str, Any]) -> tuple[str, str] | None:
     s = _as_dict(camp.get("summary"))
     period = _text(camp.get("period"))
     lead = (
-        f"Кампания {period}: {_fmt_int(s.get('total_items'))} решений — "
-        f"{_fmt_int(s.get('to_revoke'))} отозвать, "
-        f"{_fmt_int(s.get('to_confirm'))} подтвердить у владельца, "
-        f"{_fmt_int(s.get('sod_conflicts'))} устранить."
+        f"Кампания {period}. Всего решений: {_fmt_int(s.get('total_items'))}. "
+        f"К отзыву: {_fmt_int(s.get('to_revoke'))}. "
+        f"На подтверждение владельцу: {_fmt_int(s.get('to_confirm'))}. "
+        f"SoD-конфликтов: {_fmt_int(s.get('sod_conflicts'))}."
     )
     callout = (
-        "Мы ничего не отзываем сами: это рекомендации. Каждый пункт идёт "
-        "к владельцу, отзыв — руками через существующие процессы."
+        "Программа ничего не отзывает сама. Это рекомендации. Каждый пункт "
+        "уходит владельцу, отзыв выполняют вручную в существующих процессах."
     )
     return lead, callout
 
@@ -426,35 +452,35 @@ def _act1_parts(analysis: dict[str, Any]) -> tuple[Any, str, str, str]:
         dead_count = summary.get("num_dead_assignments")
 
     if total is not None and dead_count is not None:
-        lead = f"Это {_fmt_int(dead_count)} из {_fmt_int(total)} выдач."
+        lead = f"Не использовались {_fmt_int(dead_count)} из {_fmt_int(total)} выдач."
     elif rate is not None:
-        lead = "Расчёт — по всем выдачам за 12 месяцев."
+        lead = "Доля рассчитана по всем выдачам за 12 месяцев."
     else:
         lead = "Данных о неиспользуемых выдачах недостаточно."
 
     if rate is None:
         label = "нет данных о доле неиспользуемых выдач"
     else:
-        label = "выдач не использовались ни разу за 12 месяцев"
+        label = "выдач не использовались за последние 12 месяцев"
 
     return rate, label, lead, _context_line(summary)
 
 
 def _context_line(summary: dict[str, Any]) -> str:
     parts = [
-        ("num_employees", "сотрудников"),
-        ("num_systems", "систем"),
-        ("num_roles", "ролей"),
-        ("num_assignments", "выдач"),
+        ("num_employees", ("сотрудник", "сотрудника", "сотрудников")),
+        ("num_systems", ("система", "системы", "систем")),
+        ("num_roles", ("роль", "роли", "ролей")),
+        ("num_assignments", ("выдача", "выдачи", "выдач")),
     ]
     bits = []
-    for key, noun in parts:
+    for key, forms in parts:
         value = summary.get(key)
         if value is not None:
-            bits.append(f"{_fmt_int(value)} {noun}")
+            bits.append(f"{_fmt_int(value)} {_plural(value, *forms)}")
     if not bits:
         return ""
-    return "В демо-датасете: " + ", ".join(bits) + "."
+    return "В датасете: " + ", ".join(bits) + "."
 
 
 def _peer_conclusion(peers: list[Any]) -> str:
@@ -472,9 +498,9 @@ def _peer_conclusion(peers: list[Any]) -> str:
     if size is not None:
         prefix += f" ({_fmt_int(size)} чел.)"
     sentence = (
-        f"{prefix} у большинства — {median} прав, {name} — {rights}. "
-        "Никто не проверял, зачем столько: это не обвинение, а вопрос "
-        "к владельцу доступа."
+        f"{prefix} медиана {median} прав. "
+        f"У сотрудника «{name}» число прав {rights}. "
+        "Нужно уточнить у владельца доступа, зачем столько прав."
     )
     if deviation != _DASH:
         sentence += f" Отклонение от медианы: {deviation}."
@@ -485,8 +511,9 @@ def _sod_conclusion(sod: list[Any]) -> str:
     if not sod:
         return "Нарушений разделения обязанностей не обнаружено."
     return (
-        f"Найдено {len(sod)} пересечений: у каждого сотрудника на сегодня есть "
-        "оба права из несовместимой пары. Это факт из выгрузки, а не гипотеза."
+        f"Найдено {len(sod)} {_plural(len(sod), 'нарушение', 'нарушения', 'нарушений')}. "
+        "У этих сотрудников одновременно есть оба права из несовместимой пары. "
+        "Это следует из данных выгрузки."
     )
 
 
@@ -706,8 +733,8 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
     confirm_rows = _confirm_table(analysis)
 
     peer_intro = (
-        "Сравнение с коллегами по отделу и должности: число прав у каждого "
-        "против медианы его группы."
+        "Число прав сотрудника сравнивается с медианой по его отделу "
+        "и должности."
     )
     if len(peer_rows) > 1:
         peer_intro += (
@@ -727,7 +754,7 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
 
     sections.append(
         '<section class="act" id="act-1">'
-        "<h2><span class=\"act-num\">Акт 1</span>Удар</h2>"
+        "<h2><span class=\"act-num\">Раздел 1.</span> Неиспользуемые права</h2>"
         '<div class="hero">'
         f'<div class="hero-value">{html.escape(_fmt_pct(rate))}</div>'
         f'<div class="hero-label">{html.escape(hero_label)}</div>'
@@ -740,7 +767,7 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
 
     sections.append(
         '<section class="act" id="act-2">'
-        "<h2><span class=\"act-num\">Акт 2</span>Почему так вышло</h2>"
+        "<h2><span class=\"act-num\">Раздел 2.</span> Отклонения от группы</h2>"
         f"<p>{html.escape(peer_intro)}</p>"
         f'<p class="callout">{html.escape(peer_conclusion)}</p>'
         + _table_html(_PEER_HEADERS, peer_rows)
@@ -749,7 +776,7 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
 
     sections.append(
         '<section class="act" id="act-3">'
-        "<h2><span class=\"act-num\">Акт 3</span>Разделение обязанностей</h2>"
+        "<h2><span class=\"act-num\">Раздел 3.</span> Разделение обязанностей</h2>"
         f'<p class="callout">{html.escape(sod_conclusion)}</p>'
         + _table_html(_SOD_HEADERS, sod_rows)
         + "</section>"
@@ -759,7 +786,7 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         act4_lead, act4_callout = act4
         sections.append(
             '<section class="act" id="act-4">'
-            "<h2><span class=\"act-num\">Акт 4</span>Что было бы</h2>"
+            "<h2><span class=\"act-num\">Раздел 4.</span> Модель ролей</h2>"
             f'<p class="lead">{html.escape(act4_lead)}</p>'
             f'<p class="callout">{html.escape(act4_callout)}</p>'
             + _metric_table_html(role_model_rows)
@@ -770,7 +797,7 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         campaign_lead, campaign_callout = campaign
         sections.append(
             '<section class="act" id="campaign">'
-            "<h2><span class=\"act-num\">Кампания</span>Подтверждение доступов</h2>"
+            "<h2><span class=\"act-num\">Раздел 5.</span> Кампания подтверждения</h2>"
             f'<p class="lead">{html.escape(campaign_lead)}</p>'
             f'<p class="callout">{html.escape(campaign_callout)}</p>'
             + _metric_table_html(campaign_rows)
@@ -785,9 +812,8 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
 
     sections.append(
         '<section class="act" id="appendix">'
-        "<h2><span class=\"act-num\">Приложение</span>Технические метрики</h2>"
-        "<p>Цифры, на которых построен отчёт. Это не оценки модели, а прямые "
-        "результаты запросов к базе.</p>"
+        "<h2><span class=\"act-num\">Приложение.</span> Технические метрики</h2>"
+        "<p>Все числа получены прямыми запросами к базе.</p>"
         + _metric_table_html(metric_rows)
         + appendix_extra
         + "<h3>Качество данных</h3>"
@@ -808,14 +834,14 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         "<body>\n"
         '<main class="report">\n'
         "<header class=\"masthead\">\n"
-        '<div class="eyebrow">AccessMiner · демонстрационный отчёт</div>\n'
-        "<h1>Права доступа: что не используется и почему</h1>\n"
-        '<p class="subtitle">Синтетический датасет, воспроизводимый прогон. '
-        "Только чтение, без изменения данных.</p>\n"
+        '<div class="eyebrow">AccessMiner. Демонстрационный отчёт</div>\n'
+        "<h1>Отчёт об использовании прав доступа</h1>\n"
+        '<p class="subtitle">Данные синтетические и воспроизводятся по seed. '
+        "Программа только читает данные и ничего не меняет.</p>\n"
         "</header>\n"
         + "\n".join(sections)
-        + "\n<footer class=\"foot\">Данные в отчёте синтетические. "
-        "Отчёт сформирован автоматически, без внешних ресурсов.</footer>\n"
+        + "\n<footer class=\"foot\">Данные синтетические. "
+        "Отчёт собран программой без внешних ресурсов.</footer>\n"
         "</main>\n"
         "</body>\n"
         "</html>\n"
@@ -847,8 +873,8 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     confirm_rows = _confirm_table(analysis)
 
     peer_intro = (
-        "Сравнение с коллегами по отделу и должности: число прав у каждого "
-        "против медианы его группы."
+        "Число прав сотрудника сравнивается с медианой по его отделу "
+        "и должности."
     )
     if len(peer_rows) > 1:
         peer_intro += f" Показаны {len(peer_rows)} сотрудников с наибольшим отклонением."
@@ -857,18 +883,18 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     dataset_hash = _text(analysis.get("dataset_hash"), default="")
 
     blocks: list[dict[str, Any]] = [
-        {"type": "title", "text": "AccessMiner — отчёт о правах доступа"},
+        {"type": "title", "text": "AccessMiner. Отчёт об использовании прав доступа"},
         {
             "type": "paragraph",
-            "text": "Синтетический датасет, воспроизводимый прогон. "
-                    "Только чтение, без изменения данных.",
+            "text": "Данные синтетические и воспроизводятся по seed. "
+                    "Программа только читает данные и ничего не меняет.",
         },
     ]
 
-    # Акт 1
-    blocks.append({"type": "heading", "text": "Акт 1. Удар"})
+    # Раздел 1
+    blocks.append({"type": "heading", "text": "Раздел 1. Неиспользуемые права"})
     act1_headline = (
-        f"{_fmt_pct(rate)} выдач не использовались ни разу за 12 месяцев. "
+        f"{_fmt_pct(rate)} выдач не использовались за последние 12 месяцев. "
         if rate is not None
         else ""
     )
@@ -880,8 +906,8 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     else:
         blocks.append({"type": "paragraph", "text": "Нет данных."})
 
-    # Акт 2
-    blocks.append({"type": "heading", "text": "Акт 2. Почему так вышло"})
+    # Раздел 2
+    blocks.append({"type": "heading", "text": "Раздел 2. Отклонения от группы"})
     blocks.append({"type": "paragraph", "text": peer_intro})
     blocks.append({"type": "paragraph", "text": peer_conclusion})
     if peer_rows:
@@ -889,18 +915,18 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     else:
         blocks.append({"type": "paragraph", "text": "Нет данных."})
 
-    # Акт 3
-    blocks.append({"type": "heading", "text": "Акт 3. Разделение обязанностей"})
+    # Раздел 3
+    blocks.append({"type": "heading", "text": "Раздел 3. Разделение обязанностей"})
     blocks.append({"type": "paragraph", "text": sod_conclusion})
     if sod_rows:
         blocks.append(_pdf_table(_SOD_HEADERS, sod_rows, _SOD_WIDTHS))
     else:
         blocks.append({"type": "paragraph", "text": "Нет данных."})
 
-    # Акт 4
+    # Раздел 4
     if act4 is not None:
         act4_lead, act4_callout = act4
-        blocks.append({"type": "heading", "text": "Акт 4. Что было бы"})
+        blocks.append({"type": "heading", "text": "Раздел 4. Модель ролей"})
         blocks.append({"type": "paragraph", "text": act4_lead})
         blocks.append({"type": "paragraph", "text": act4_callout})
         if role_model_rows:
@@ -909,7 +935,7 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     # Кампания подтверждения
     if campaign is not None:
         campaign_lead, campaign_callout = campaign
-        blocks.append({"type": "heading", "text": "Кампания подтверждения доступов"})
+        blocks.append({"type": "heading", "text": "Раздел 5. Кампания подтверждения"})
         blocks.append({"type": "paragraph", "text": campaign_lead})
         blocks.append({"type": "paragraph", "text": campaign_callout})
         if campaign_rows:
@@ -924,8 +950,7 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     blocks.append({"type": "heading", "text": "Приложение. Технические метрики"})
     blocks.append({
         "type": "paragraph",
-        "text": "Цифры, на которых построен отчёт. Это не оценки модели, "
-                "а прямые результаты запросов к базе.",
+        "text": "Все числа получены прямыми запросами к базе.",
     })
     if metric_rows:
         blocks.append(_pdf_table(_METRIC_HEADERS, metric_rows, _METRIC_WIDTHS))

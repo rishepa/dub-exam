@@ -53,10 +53,10 @@ def run_demo(data_dir: str, db_path: str, out_dir: str, seed: int, num_users: in
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="accessminer", description="AccessMiner — система учёта прав")
+    parser = argparse.ArgumentParser(prog="accessminer", description="AccessMiner: учёт прав доступа")
     sub = parser.add_subparsers(dest="cmd")
 
-    p_demo = sub.add_parser("demo", help="Полный прогон: generate -> ingest -> analyze -> report")
+    p_demo = sub.add_parser("demo", help="Полный прогон: генерация, загрузка, аналитика, отчёт")
     p_demo.add_argument("--data-dir", default="data")
     p_demo.add_argument("--db", default="demo.db")
     p_demo.add_argument("--out-dir", default="reports")

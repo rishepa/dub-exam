@@ -53,7 +53,7 @@ def _dead_access(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def summary_numbers(db_path: str) -> dict[str, Any]:
-    """Ключевые цифры для Акта 1: сотрудники, системы, роли, выдач, доля «никогда не
+    """Ключевые цифры для раздела 1: сотрудники, системы, роли, выдач, доля «никогда не
     использованных». Пример ключей:
       num_employees, num_active_employees, num_terminated_employees,
       num_systems, num_roles, num_entitlements, num_assignments,
