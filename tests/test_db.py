@@ -31,6 +31,14 @@ class DbTest(unittest.TestCase):
         self.assertEqual(inserted, 2)
         self.assertEqual(db.count(self.conn, "systems"), 2)
 
+    def test_utf8_bom(self) -> None:
+        # Excel сохраняет CSV в UTF-8 с BOM.
+        path = os.path.join(self.tmp, "systems_bom.csv")
+        with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+            fh.write("id,name,kind\n1,AD,directory\n")
+        inserted = db.load_csv_file(self.conn, "systems", path)
+        self.assertEqual(inserted, 1)
+
     def test_missing_column(self) -> None:
         path = self.write_csv("systems.csv", "id,name", ["1,AD"])
         with self.assertRaises(ValueError) as ctx:

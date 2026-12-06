@@ -23,4 +23,4 @@ test:
 	$(PY) -m unittest discover -s tests -v
 
 clean:
-	rm -rf data demo.db reports
+	$(PY) -c "import os, shutil; [shutil.rmtree(p, ignore_errors=True) for p in ('data', 'reports')]; os.remove('demo.db') if os.path.exists('demo.db') else None"

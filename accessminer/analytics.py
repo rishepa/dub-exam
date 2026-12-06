@@ -400,10 +400,26 @@ def account_hygiene(db_path: str) -> dict[str, Any]:
         conn.close()
 
 
+def parse_date(value: Any) -> _dt.date | None:
+    """Разобрать дату из распространённых форматов (ISO и русский)."""
+    if value is None or value == "":
+        return None
+    text = str(value).strip()[:10]
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%Y/%m/%d"):
+        try:
+            return _dt.datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
 def exception_hygiene(db_path: str, as_of: str | None = None) -> dict[str, Any]:
     """Гигиена исключений: просроченные, без владельца, у уволенного владельца,
     выданные на право, которым пользователь ни разу не воспользовался."""
     reference = as_of or _dt.date.today().isoformat()
+    reference_date = parse_date(reference)
+    if reference_date is None:
+        raise ValueError(f"as_of должен быть датой: {reference}")
     conn = _connect(db_path)
     try:
         rows = conn.execute(
@@ -434,11 +450,14 @@ def exception_hygiene(db_path: str, as_of: str | None = None) -> dict[str, Any]:
     finally:
         conn.close()
 
-    expired = without_owner = owner_terminated = on_unused = 0
+    expired = without_owner = owner_terminated = on_unused = unparsed = 0
     expired_top: list[dict[str, Any]] = []
     for row in rows:
         expires_at = row["expires_at"]
-        if expires_at and str(expires_at) < reference:
+        expires_date = parse_date(expires_at)
+        if expires_at and expires_date is None:
+            unparsed += 1
+        elif expires_date is not None and expires_date < reference_date:
             expired += 1
             if len(expired_top) < 10:
                 expired_top.append(
@@ -458,12 +477,13 @@ def exception_hygiene(db_path: str, as_of: str | None = None) -> dict[str, Any]:
             on_unused += 1
 
     return {
-        "as_of": reference,
+        "as_of": reference_date.isoformat(),
         "total": len(rows),
         "expired": expired,
         "without_owner": without_owner,
         "owner_terminated": owner_terminated,
         "on_unused": on_unused,
+        "unparsed_expiry": unparsed,
         "expired_top": expired_top,
     }
 
@@ -612,6 +632,8 @@ def risk_ranking(db_path: str, top_n: int = 10) -> list[dict[str, Any]]:
 
         ranked.append(
             {
+                "user_id": user_id,
+                "entitlement_id": entitlement_id,
                 "user_name": str(row["user_name"]),
                 "department": str(row["department"]),
                 "entitlement": str(row["entitlement"]),
@@ -628,10 +650,11 @@ def risk_ranking(db_path: str, top_n: int = 10) -> list[dict[str, Any]]:
     ranked.sort(key=lambda item: (-int(item["score"]), item["user_name"], item["entitlement"]))
 
     # Одно право у одного человека могло прийти через разные учётки — схлопываем.
+    # Ключ по id, а не по ФИО: тёзки — это разные люди.
     unique: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[int, int]] = set()
     for item in ranked:
-        key = (item["user_name"], item["entitlement"])
+        key = (int(item["user_id"]), int(item["entitlement_id"]))
         if key in seen:
             continue
         seen.add(key)
@@ -648,6 +671,8 @@ def savings_estimate(db_path: str, cost_per_entitlement: float) -> dict[str, Any
     Стоимость задаёт пользователь (--cost-per-entitlement), ничего не выдумываем.
     """
     cost = float(cost_per_entitlement)
+    if cost < 0:
+        raise ValueError("cost_per_entitlement не может быть отрицательным")
     conn = _connect(db_path)
     try:
         dead = _dead_access(conn)

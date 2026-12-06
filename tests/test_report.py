@@ -6,7 +6,7 @@ import os
 import tempfile
 import unittest
 
-from accessminer import report
+from accessminer import pdf, report
 
 
 def sample_analysis() -> dict:
@@ -120,7 +120,17 @@ def sample_analysis() -> dict:
                     "system": "AD",
                     "owner": None,
                     "expires_in_days": 90,
-                }
+                    "expired": False,
+                },
+                {
+                    "user_name": "Петров П.",
+                    "department": "ИТ",
+                    "entitlement": "Право B",
+                    "system": "SAP",
+                    "owner": "Сидоров С.",
+                    "expires_in_days": -68,
+                    "expired": True,
+                },
             ],
         },
         "savings": {
@@ -145,10 +155,25 @@ class ReportTest(unittest.TestCase):
             "Z-оценка",
             "Топ рисковых выдач",
             "Потенциальная экономия",
+            "просрочено",
         ):
             self.assertIn(marker, html)
         self.assertNotIn("<script>alert", html)
         self.assertIn("&lt;script&gt;", html)
+
+    def test_pdf_table_edge_cases(self) -> None:
+        out_dir = tempfile.mkdtemp(prefix="accessminer_pdf_")
+        path = os.path.join(out_dir, "edges.pdf")
+        pdf.render_pdf(
+            [
+                {"type": "table", "headers": ["A"], "rows": [["1", "2", "3"]]},
+                {"type": "table", "headers": [], "rows": [["1", "2"]]},
+                {"type": "table", "headers": ["A", "B"], "rows": [["1", "2"]], "widths": [0, 0]},
+            ],
+            path,
+        )
+        with open(path, "rb") as fh:
+            self.assertTrue(fh.read().startswith(b"%PDF-1.4"))
 
     def test_write_report_files_and_pdf_structure(self) -> None:
         out_dir = tempfile.mkdtemp(prefix="accessminer_report_")

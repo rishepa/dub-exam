@@ -103,6 +103,31 @@ class AnalyticsExtraTest(unittest.TestCase):
         self.assertEqual(hygiene["on_unused"], 2)
         self.assertEqual(len(hygiene["expired_top"]), 1)
 
+    def test_exception_hygiene_parses_russian_dates(self) -> None:
+        self.seed_base()
+        self.conn.execute("INSERT INTO exceptions VALUES (1,1,1,1,'x','31.12.2025')")
+        self.conn.execute("INSERT INTO exceptions VALUES (2,1,1,1,'x','не дата')")
+        self.conn.commit()
+
+        hygiene = analytics.exception_hygiene(self.db_path, as_of="2026-12-06")
+        self.assertEqual(hygiene["expired"], 1)
+        self.assertEqual(hygiene["unparsed_expiry"], 1)
+
+    def test_risk_ranking_keeps_namesakes(self) -> None:
+        self.seed_base(users=2)
+        self.conn.execute("UPDATE users SET name = 'Иванов И.'")
+        next_id = self.assign(1, 1, 1)
+        self.assign(next_id, 2, 1)
+        self.conn.commit()
+
+        risks = analytics.risk_ranking(self.db_path, top_n=None)
+        self.assertEqual(len(risks), 2)
+        self.assertEqual({item["user_id"] for item in risks}, {1, 2})
+
+    def test_savings_rejects_negative_cost(self) -> None:
+        with self.assertRaises(ValueError):
+            analytics.savings_estimate(self.db_path, -1)
+
     def test_legacy_roles_report(self) -> None:
         self.seed_base()
         c = self.conn

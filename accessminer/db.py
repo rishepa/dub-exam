@@ -70,7 +70,8 @@ def load_csv_file(conn: sqlite3.Connection, table: str, csv_path: str) -> int:
     потерять строки.
     """
     columns = TABLES[table]
-    with open(csv_path, newline="", encoding="utf-8") as fh:
+    # utf-8-sig терпит BOM, который часто добавляет Excel при экспорте в UTF-8.
+    with open(csv_path, newline="", encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh)
         header = reader.fieldnames or []
         missing = [column for column in columns if column not in header]

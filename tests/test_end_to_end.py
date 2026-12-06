@@ -41,6 +41,16 @@ class EndToEndTest(unittest.TestCase):
         self.assertGreaterEqual(self.gen["num_assignments"], 10000)
         self.assertEqual(self.gen["num_roles"], 2800)
 
+    def test_unique_user_names(self):
+        with open(os.path.join(self.data_dir, "users.csv"), encoding="utf-8") as fh:
+            next(fh)
+            names = [line.split(",")[1] for line in fh if line.strip()]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_negative_users_rejected(self):
+        with self.assertRaises(ValueError):
+            generate(os.path.join(self.tmp, "neg"), seed=SEED, num_users=-5)
+
     def test_determinism(self):
         d2 = os.path.join(self.tmp, "data2")
         generate(d2, seed=SEED, num_users=2500)

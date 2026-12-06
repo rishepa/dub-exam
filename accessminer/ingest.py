@@ -16,16 +16,26 @@ from .db import create_database, load_directory, query_all
 def ingest(csv_dir: str, db_path: str) -> dict:
     """Создать БД, загрузить все CSV из каталога.
 
-    Возвращает {"counts": {таблица: число строк}, "path": db_path}.
+    Загрузка идёт во временный файл: при любой ошибке старая БД остаётся целой.
+    Возвращает {"counts": {таблица: число строк}, "path": db_path,
+    "foreign_key_violations": int}.
     """
-    if os.path.exists(db_path):
-        os.remove(db_path)
-    conn = create_database(db_path)
+    tmp_path = f"{db_path}.tmp"
+    if os.path.exists(tmp_path):
+        os.remove(tmp_path)
+
+    conn = create_database(tmp_path)
     try:
         counts = load_directory(conn, csv_dir)
         fk_violations = len(conn.execute("PRAGMA foreign_key_check").fetchall())
-    finally:
+    except Exception:
         conn.close()
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+    conn.close()
+
+    os.replace(tmp_path, db_path)
     return {
         "counts": counts,
         "path": db_path,

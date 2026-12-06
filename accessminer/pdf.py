@@ -269,17 +269,28 @@ def _layout(blocks: list[dict], font: _Font) -> list[bytes]:
         elif btype == "table":
             headers = [str(h) for h in block.get("headers", [])]
             rows = [[str(c) for c in row] for row in block.get("rows", [])]
+            # Нормализуем таблицу: строки и заголовки одной длины, лишнее — в пустые ячейки.
+            n = max([len(headers)] + [len(row) for row in rows])
+            if n == 0:
+                continue
+            headers = (headers + [""] * n)[:n]
+            rows = [(row + [""] * n)[:n] for row in rows]
+
             widths = block.get("widths")
-            n = len(headers)
             if widths is None or len(widths) != n:
-                w = (PAGE_W - 2 * MARGIN) / max(1, n)
-                widths = [w] * n
+                widths = [(PAGE_W - 2 * MARGIN) / n] * n
             else:
                 total = sum(widths)
-                widths = [(PAGE_W - 2 * MARGIN) * w / total for w in widths]
+                if total <= 0:
+                    widths = [(PAGE_W - 2 * MARGIN) / n] * n
+                else:
+                    widths = [(PAGE_W - 2 * MARGIN) * w / total for w in widths]
 
             def draw_row(cells: list[str]) -> None:
-                lines = [_wrap(c, font, _BODY, widths[i] - 4) for i, c in enumerate(cells)]
+                lines = [
+                    _wrap(c, font, _BODY, max(widths[i] - 4, 1.0))
+                    for i, c in enumerate(cells)
+                ]
                 h = max(len(ls) for ls in lines)
                 for ln in range(h):
                     newline(_BODY * _LEADING)
@@ -290,7 +301,8 @@ def _layout(blocks: list[dict], font: _Font) -> list[bytes]:
                         x += widths[i]
                 emit(f"{MARGIN} {y - 2} m {MARGIN + sum(widths)} {y - 2} l S")
 
-            draw_row(headers)
+            if any(headers):
+                draw_row(headers)
             for row in rows:
                 draw_row(row)
             newline(6)

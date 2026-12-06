@@ -27,6 +27,8 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
     """
     rng = random.Random(seed)
     os.makedirs(directory, exist_ok=True)
+    if num_users < 0:
+        raise ValueError("num_users не может быть отрицательным")
 
     # --- Справочники систем -------------------------------------------------
     SYSTEMS = [
@@ -376,6 +378,15 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
             hire_date = rand_date(2010, 2025)
             users.append([uid, name, dept, title, branch, None, "active", hire_date])
             dept_user_ids[dept].append(uid)
+
+    # Пул ФИО маленький, поэтому в демо-данных встречаются тёзки. Для однозначности
+    # отчётов повторяющиеся имена получают числовой суффикс: «Иванов И. (2)».
+    name_seen: dict[str, int] = {}
+    for u in users:
+        base_name = u[1]
+        name_seen[base_name] = name_seen.get(base_name, 0) + 1
+        if name_seen[base_name] > 1:
+            u[1] = f"{base_name} ({name_seen[base_name]})"
 
     user_by_id: dict[int, list[Any]] = {u[0]: u for u in users}
 
@@ -779,7 +790,7 @@ def dataset_hash(directory: str) -> str:
         path = os.path.join(directory, filename)
         if not os.path.exists(path):
             continue
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:
             lines = fh.read().splitlines()
         if not lines:
             continue

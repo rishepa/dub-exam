@@ -441,6 +441,19 @@ def _campaign_rows(analysis: dict[str, Any]) -> list[list[str]]:
     ]
 
 
+def _fmt_term(value: Any, expired: Any = False) -> str:
+    """Срок исключения: «90 дн.» или «просрочено на 12 дн.»."""
+    if value is None or value == "":
+        return _DASH
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if expired:
+        return f"просрочено на {_fmt_int(abs(days))} дн."
+    return f"{_fmt_int(days)} дн."
+
+
 def _confirm_table(analysis: dict[str, Any]) -> list[list[str]]:
     camp = _as_dict(analysis.get("campaign"))
     rows: list[list[str]] = []
@@ -454,7 +467,7 @@ def _confirm_table(analysis: dict[str, Any]) -> list[list[str]]:
             _text(item.get("entitlement")),
             _text(item.get("system")),
             _text(owner) if owner else "нет владельца",
-            f"{_fmt_int(item.get('expires_in_days'))} дн.",
+            _fmt_term(item.get("expires_in_days"), item.get("expired")),
         ])
     return rows
 

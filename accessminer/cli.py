@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from typing import Any, Callable
 
@@ -18,6 +19,7 @@ from . import analytics, miner, report, review
 from .db import connect
 from .generator import dataset_hash, generate
 from .ingest import ingest, quality_report
+from .model import CSV_FILES
 
 DEFAULT_SEED = 20261204
 DEFAULT_USERS = 2500
@@ -105,6 +107,15 @@ def run_analyze(
     cost_per_entitlement: float = 0.0,
 ) -> dict[str, Any]:
     """Анализ уже готовых CSV: без генерации синтетики."""
+    if not os.path.isdir(data_dir):
+        raise FileNotFoundError(f"каталог с данными не найден: {data_dir}")
+    if not any(
+        os.path.exists(os.path.join(data_dir, filename))
+        for filename in CSV_FILES.values()
+    ):
+        raise FileNotFoundError(
+            f"в каталоге {data_dir} нет CSV-файлов AccessMiner"
+        )
     ingest(data_dir, db_path)
     analysis = collect_analysis(
         db_path,
@@ -179,32 +190,43 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
 
-    if args.cmd == "generate":
-        gen = generate(args.data_dir, seed=args.seed, num_users=args.users)
-        print(json.dumps(gen, ensure_ascii=False, indent=2))
-        return 0
-
-    if args.cmd == "gui":
-        from .gui import main as gui_main
-
-        return gui_main()
-
-    if args.cmd == "demo":
-        result = run_demo(
-            args.data_dir,
-            args.db,
-            args.out_dir,
-            args.seed,
-            args.users,
-            cost_per_entitlement=args.cost_per_entitlement,
+    if getattr(args, "cost_per_entitlement", 0.0) < 0:
+        print(
+            "accessminer: --cost-per-entitlement не может быть отрицательным",
+            file=sys.stderr,
         )
-    else:
-        result = run_analyze(
-            args.data_dir,
-            args.db,
-            args.out_dir,
-            cost_per_entitlement=args.cost_per_entitlement,
-        )
+        return 2
+
+    try:
+        if args.cmd == "generate":
+            gen = generate(args.data_dir, seed=args.seed, num_users=args.users)
+            print(json.dumps(gen, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.cmd == "gui":
+            from .gui import main as gui_main
+
+            return gui_main()
+
+        if args.cmd == "demo":
+            result = run_demo(
+                args.data_dir,
+                args.db,
+                args.out_dir,
+                args.seed,
+                args.users,
+                cost_per_entitlement=args.cost_per_entitlement,
+            )
+        else:
+            result = run_analyze(
+                args.data_dir,
+                args.db,
+                args.out_dir,
+                cost_per_entitlement=args.cost_per_entitlement,
+            )
+    except (ValueError, OSError, sqlite3.IntegrityError) as exc:
+        print(f"accessminer: ошибка: {exc}", file=sys.stderr)
+        return 1
 
     analysis = result["analysis"]
     if args.json:

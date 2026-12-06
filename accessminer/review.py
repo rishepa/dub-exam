@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 from typing import Any
 
 from . import analytics
@@ -18,10 +19,12 @@ def build_campaign(
     roles_model: dict[str, Any],
     period: str = "2026-Q4",
     top_n: int = 30,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
     """Сформировать кампанию подтверждения.
 
     roles_model — результат miner.mine_roles (нужен ключ "exceptions").
+    as_of — дата отсчёта сроков (по умолчанию сегодня), нужна для тестов.
     Возвращает:
       {
         "period": str,
@@ -37,7 +40,7 @@ def build_campaign(
 
     confirm_top: list[dict[str, Any]] = []
     if exceptions:
-        confirm_top = _exceptions_with_owners(db_path, exceptions, top_n)
+        confirm_top = _exceptions_with_owners(db_path, exceptions, top_n, as_of=as_of)
 
     revoke_top = analytics.usage_gap_report(db_path, top_n)
     # Только dead-назначения — кандидаты на отзыв.
@@ -59,13 +62,18 @@ def build_campaign(
 
 
 def _exceptions_with_owners(
-    db_path: str, exceptions: list[Any], top_n: int
+    db_path: str, exceptions: list[Any], top_n: int, as_of: str | None = None
 ) -> list[dict[str, Any]]:
     """Превратить исключения (user_id, ent_id) в строки с владельцем и сроком.
 
     Владелец = руководитель пользователя (users.manager_id); если руководителя
-    нет — пометка «нет владельца». Срок по умолчанию — +90 дней.
+    нет — пометка «нет владельца». Срок берётся из exceptions.expires_at; если
+    даты нет или она не разобралась — по умолчанию +90 дней.
     """
+    reference = analytics.parse_date(as_of) if as_of else _dt.date.today()
+    if reference is None:
+        raise ValueError(f"as_of должен быть датой: {as_of}")
+
     conn = connect(db_path)
     try:
         out: list[dict[str, Any]] = []
@@ -75,7 +83,11 @@ def _exceptions_with_owners(
                 SELECT
                     u.name AS user_name, u.department AS department,
                     m.name AS owner_name,
-                    e.name AS entitlement, s.name AS system
+                    e.name AS entitlement, s.name AS system,
+                    (
+                        SELECT MAX(ex.expires_at) FROM exceptions ex
+                        WHERE ex.user_id = u.id AND ex.entitlement_id = e.id
+                    ) AS expires_at
                 FROM users u
                 LEFT JOIN users m ON m.id = u.manager_id
                 JOIN entitlements e ON e.id = ?
@@ -87,6 +99,15 @@ def _exceptions_with_owners(
             if row is None:
                 continue
             owner = row["owner_name"]
+            expires_date = analytics.parse_date(row["expires_at"])
+            if expires_date is None:
+                expires_in_days = 90
+                expired = False
+                expires_at = None
+            else:
+                expires_in_days = (expires_date - reference).days
+                expired = expires_in_days < 0
+                expires_at = expires_date.isoformat()
             out.append(
                 {
                     "user_name": str(row["user_name"]),
@@ -94,7 +115,9 @@ def _exceptions_with_owners(
                     "entitlement": str(row["entitlement"]),
                     "system": str(row["system"]),
                     "owner": str(owner) if owner else None,
-                    "expires_in_days": 90,
+                    "expires_at": expires_at,
+                    "expires_in_days": expires_in_days,
+                    "expired": expired,
                 }
             )
         return out

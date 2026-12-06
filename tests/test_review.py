@@ -6,7 +6,7 @@ import os
 import tempfile
 import unittest
 
-from accessminer import miner, review
+from accessminer import db, miner, review
 from accessminer.generator import generate
 from accessminer.ingest import ingest
 
@@ -49,6 +49,29 @@ class ReviewTest(unittest.TestCase):
     def test_determinism(self):
         again = review.build_campaign(self.db_path, self.roles_model)
         self.assertEqual(self.campaign["summary"], again["summary"])
+
+    def test_expired_exception_is_marked(self):
+        tmp = tempfile.mkdtemp(prefix="accessminer_review_exp_")
+        db_path = os.path.join(tmp, "t.db")
+        conn = db.create_database(db_path)
+        conn.execute("INSERT INTO systems (id,name,kind) VALUES (1,'S','x')")
+        conn.execute(
+            "INSERT INTO users VALUES (1,'Иванов И.','ИТ','Инженер','Москва',NULL,'active','2020-01-01')"
+        )
+        conn.execute("INSERT INTO accounts VALUES (1,1,1,'ivanov_1','active')")
+        conn.execute("INSERT INTO entitlements VALUES (1,1,'E1','Право 1','permission','high')")
+        conn.execute("INSERT INTO assignments VALUES (1,1,1,'2026-01-01','direct')")
+        conn.execute("INSERT INTO exceptions VALUES (1,1,1,1,'причина','2026-01-01')")
+        conn.commit()
+        conn.close()
+
+        campaign = review.build_campaign(
+            db_path, {"exceptions": [[1, 1]]}, as_of="2026-12-06"
+        )
+        item = campaign["confirm_top"][0]
+        self.assertTrue(item["expired"])
+        self.assertLess(item["expires_in_days"], 0)
+        self.assertEqual(item["expires_at"], "2026-01-01")
 
 
 if __name__ == "__main__":
