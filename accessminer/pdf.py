@@ -232,8 +232,11 @@ def _wrap(text: str, font: _Font, size: float, max_w: float) -> list[str]:
     return lines
 
 
-def _layout(blocks: list[dict], font: _Font) -> list[bytes]:
+def _layout(
+    blocks: list[dict], font: _Font
+) -> tuple[list[bytes], list[tuple[str, int]]]:
     pages: list[list[str]] = [[]]
+    headings: list[tuple[str, int]] = []
     y = PAGE_H - MARGIN
 
     def newline(dy: float) -> None:
@@ -257,7 +260,46 @@ def _layout(blocks: list[dict], font: _Font) -> list[bytes]:
             text = str(block.get("text", ""))
             newline(_HEADING * _LEADING)
             emit(f"BT /F1 {_HEADING} Tf {MARGIN} {y} Td <{font.encode(text)}> Tj ET")
+            headings.append((text, len(pages) - 1))
             newline(_HEADING * _LEADING + 4)
+        elif btype == "toc":
+            items = block.get("items", [])
+            newline(_HEADING * _LEADING)
+            emit(
+                f"BT /F1 {_HEADING} Tf {MARGIN} {y} Td "
+                f"<{font.encode('Содержание')}> Tj ET"
+            )
+            newline(_HEADING * _LEADING + 4)
+            for title, page in items:
+                line = f"{title} — стр. {page}"
+                for wrapped in _wrap(line, font, _BODY, PAGE_W - 2 * MARGIN):
+                    newline(_BODY * _LEADING)
+                    emit(
+                        f"BT /F1 {_BODY} Tf {MARGIN} {y} Td "
+                        f"<{font.encode(wrapped)}> Tj ET"
+                    )
+            newline(10)
+        elif btype == "bars":
+            items = block.get("items", [])
+            values = [float(item.get("value") or 0.0) for item in items]
+            max_value = max(values + [1.0])
+            for item in items:
+                label = str(item.get("label", ""))
+                text = str(item.get("text", ""))
+                value = float(item.get("value") or 0.0)
+                width = (PAGE_W - 2 * MARGIN) * min(1.0, value / max_value)
+                newline(_BODY * _LEADING)
+                emit(
+                    f"BT /F1 {_BODY} Tf {MARGIN} {y} Td "
+                    f"<{font.encode(label)}> Tj ET"
+                )
+                newline(2)
+                emit(f"{MARGIN} {y} {max(width, 1.0):.1f} 7 re S")
+                emit(
+                    f"BT /F1 8 Tf {MARGIN + max(width, 1.0) + 4:.1f} {y + 2} Td "
+                    f"<{font.encode(text)}> Tj ET"
+                )
+                newline(8)
         elif btype == "paragraph":
             text = str(block.get("text", ""))
             for line in _wrap(text, font, _BODY, PAGE_W - 2 * MARGIN):
@@ -286,7 +328,7 @@ def _layout(blocks: list[dict], font: _Font) -> list[bytes]:
                 else:
                     widths = [(PAGE_W - 2 * MARGIN) * w / total for w in widths]
 
-            def draw_row(cells: list[str]) -> None:
+            def draw_row(cells: list[str], widths: list[float] = widths) -> None:
                 lines = [
                     _wrap(c, font, _BODY, max(widths[i] - 4, 1.0))
                     for i, c in enumerate(cells)
@@ -307,7 +349,13 @@ def _layout(blocks: list[dict], font: _Font) -> list[bytes]:
                 draw_row(row)
             newline(6)
 
-    return ["\n".join(ops).encode("latin1") for ops in pages]
+    total_pages = len(pages)
+    for index, ops in enumerate(pages, start=1):
+        ops.append(
+            f"BT /F1 8 Tf {MARGIN} 18 Td "
+            f"<{font.encode(f'стр. {index} из {total_pages}')}> Tj ET"
+        )
+    return ["\n".join(ops).encode("latin1") for ops in pages], headings
 
 
 # --- сборка PDF ---------------------------------------------------------------
@@ -316,6 +364,8 @@ def _make_font_objects(font: _Font, font_path: str, start_id: int) -> tuple[dict
     objs: dict[int, bytes] = {}
     nxt = start_id
     ttf = font.ttf
+    if ttf is None:
+        raise ValueError("TTF-шрифт не разобран")
 
     with open(font_path, "rb") as fh:
         font_data = fh.read()
@@ -372,7 +422,26 @@ def render_pdf(blocks: list[dict[str, Any]], path: str) -> str:
             font_ttf = _parse_ttf(fh.read())
     font = _Font(font_ttf)
 
-    streams = _layout(blocks, font)
+    # Два-три прохода: оглавление сдвигает страницы, поэтому номера уточняются,
+    # пока не перестанут меняться.
+    base_blocks = list(blocks)
+    toc_items: list[tuple[str, int]] = []
+    streams: list[bytes] = []
+    for _ in range(4):
+        current = (
+            [{"type": "toc", "items": toc_items}] if toc_items else []
+        ) + base_blocks
+        streams, headings = _layout(current, font)
+        new_items = [(text, page + 1) for text, page in headings]
+        if new_items == toc_items:
+            break
+        toc_items = new_items
+    else:
+        current = (
+            [{"type": "toc", "items": toc_items}] if toc_items else []
+        ) + base_blocks
+        streams, _ = _layout(current, font)
+
     n_pages = len(streams)
     page_ids = [3 + i for i in range(n_pages)]
     pages_kids = " ".join(f"{pid} 0 R" for pid in page_ids)
@@ -398,12 +467,12 @@ def render_pdf(blocks: list[dict[str, Any]], path: str) -> str:
     objects: list[tuple[int, bytes]] = []
     objects.append((1, b"<</Type/Catalog/Pages 2 0 R>>"))
     objects.append((2, f"<</Type/Pages/Count {n_pages}/Kids[{pages_kids}]>>".encode("latin1")))
-    for pid, cid in zip(page_ids, content_ids):
+    for pid, cid in zip(page_ids, content_ids, strict=True):
         objects.append((pid, (
             f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 {PAGE_W} {PAGE_H}]"
             f"/Resources {resources}/Contents {cid} 0 R>>".encode("latin1")
         )))
-    for cid, content in zip(content_ids, streams):
+    for cid, content in zip(content_ids, streams, strict=True):
         objects.append((cid, f"<</Length {len(content)}>>\nstream\n".encode("latin1") + content + b"\nendstream"))
     for oid, body in sorted(font_objs.items()):
         objects.append((oid, body))

@@ -70,6 +70,24 @@ class MinerTest(unittest.TestCase):
         m = metrics.role_model_metrics(self.db_path, roles, exc)
         self.assertEqual(m, self.mined["metrics"])
 
+    def test_hierarchy_present(self):
+        self.assertIn("hierarchy", self.mined)
+        for key in ("edges", "roots", "redundant_roles", "parents"):
+            self.assertIn(key, self.mined["hierarchy"])
+
+    def test_role_hierarchy(self):
+        roles = [
+            {"items": [1, 2, 3], "users": [1, 2, 3]},
+            {"items": [1, 2], "users": [1, 2]},
+            {"items": [1, 2], "users": [1, 2, 4]},
+        ]
+        hierarchy = miner.role_hierarchy(roles)
+        self.assertEqual(hierarchy["roots"], 1)
+        self.assertEqual(hierarchy["edges"], 2)
+        self.assertEqual(hierarchy["redundant_roles"], 1)
+        self.assertEqual(hierarchy["redundant_indexes"], [1])
+        self.assertEqual(hierarchy["parents"], [None, 0, 0])
+
 
 if __name__ == "__main__":
     unittest.main()

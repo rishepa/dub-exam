@@ -15,14 +15,14 @@ from __future__ import annotations
 import os
 import queue
 import threading
+import tkinter as tk
 import traceback
 import webbrowser
-import tkinter as tk
-from tkinter import ttk, scrolledtext
-from typing import Any, Callable
+from collections.abc import Callable
+from tkinter import scrolledtext, ttk
+from typing import Any
 
 from .cli import DEFAULT_SEED, DEFAULT_USERS
-
 
 # --- пайплайн с прогрессом ----------------------------------------------------
 
@@ -97,7 +97,7 @@ def _fmt_pct(value: Any) -> str:
 class AccessMinerApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.queue: "queue.Queue[tuple[str, Any]]" = queue.Queue()
+        self.queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.running = False
         self.paths: dict[str, str] | None = None
 
@@ -169,10 +169,8 @@ class AccessMinerApp:
 
     def _build_widgets(self) -> None:
         root = self.root
-        pad = {"padx": 20, "pady": 14}
-
         header = ttk.Frame(root, style="TFrame")
-        header.pack(fill="x", **pad)
+        header.pack(fill="x", padx=20, pady=14)
         ttk.Label(header, text="AccessMiner", style="Title.TLabel").pack(
             anchor="w"
         )

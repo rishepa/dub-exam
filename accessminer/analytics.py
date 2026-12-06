@@ -98,7 +98,7 @@ def dead_access_rate(db_path: str) -> dict[str, Any]:
         conn.close()
 
 
-def usage_gap_report(db_path: str, top_n: int = 50) -> list[dict[str, Any]]:
+def usage_gap_report(db_path: str, top_n: int | None = 50) -> list[dict[str, Any]]:
     """Список назначений, отсортированный по «стоимости»/риску (dead в первую очередь,
     далее по criticality, затем по давности last_used_at). Каждый элемент:
       {entitlement, system, account_login, user_name, department, criticality,
@@ -190,7 +190,7 @@ def usage_gap_report(db_path: str, top_n: int = 50) -> list[dict[str, Any]]:
     return items[: max(int(top_n), 0)]
 
 
-def peer_group_deviations(db_path: str, top_n: int = 20) -> list[dict[str, Any]]:
+def peer_group_deviations(db_path: str, top_n: int | None = 20) -> list[dict[str, Any]]:
     """Отклонения от медианы группы (department,title) по числу прав.
     Каждый элемент: {user_id, user_name, department, title, rights, group_median,
     group_mean, group_std, deviation, z_score, is_outlier, group_size}.
@@ -534,7 +534,7 @@ def legacy_roles_report(db_path: str) -> dict[str, Any]:
     }
 
 
-def risk_ranking(db_path: str, top_n: int = 10) -> list[dict[str, Any]]:
+def risk_ranking(db_path: str, top_n: int | None = 10) -> list[dict[str, Any]]:
     """Топ выдач по риск-оценке.
 
     score = base * вес(критичность) + штраф за отсутствие использования
@@ -683,3 +683,322 @@ def savings_estimate(db_path: str, cost_per_entitlement: float) -> dict[str, Any
         "dead_assignments": int(dead["dead"]),
         "annual_savings": float(dead["dead"]) * cost,
     }
+
+
+def dead_access_by_department(db_path: str) -> list[dict[str, Any]]:
+    """Доля неиспользуемых выдач по отделам (для графика в отчёте)."""
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                u.department AS department,
+                COUNT(*) AS total,
+                SUM(CASE WHEN ue.account_id IS NULL THEN 1 ELSE 0 END) AS dead
+            FROM assignments x
+            JOIN accounts a ON a.id = x.account_id
+            JOIN users u ON u.id = a.user_id
+            LEFT JOIN (
+                SELECT DISTINCT account_id, entitlement_id FROM usage_events
+            ) ue
+              ON ue.account_id = x.account_id
+             AND ue.entitlement_id = x.entitlement_id
+            GROUP BY u.department
+            ORDER BY dead DESC, u.department
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        total = int(row["total"] or 0)
+        dead = int(row["dead"] or 0)
+        result.append(
+            {
+                "department": str(row["department"]),
+                "total": total,
+                "dead": dead,
+                "rate": (float(dead) / float(total)) if total else 0.0,
+            }
+        )
+    return result
+
+
+def usage_trends(db_path: str, top_n: int = 20) -> dict[str, Any]:
+    """Динамика использования за окно наблюдения.
+
+    Сравниваем сумму count в первой и второй половине окна:
+      dead     — нет ни одного события;
+      dormant  — события есть, но ни одного месяца с count > 0;
+      fading   — во второй половине использований не было вовсе;
+      declining — вторая половина меньше половины первой;
+      active   — остальные.
+
+    Возвращает {"months": int, "counts": {...}, "fading_top": [...]}.
+    """
+    empty = {
+        "months": 0,
+        "counts": {"dead": 0, "dormant": 0, "fading": 0, "declining": 0, "active": 0},
+        "fading_top": [],
+    }
+    conn = _connect(db_path)
+    try:
+        months = [
+            str(row[0])
+            for row in conn.execute(
+                "SELECT DISTINCT window_start FROM usage_events ORDER BY window_start"
+            )
+        ]
+        if not months:
+            return empty
+        mid = months[len(months) // 2 - 1] if len(months) >= 2 else months[0]
+        rows = conn.execute(
+            """
+            SELECT
+                u.name AS user_name, u.department AS department,
+                e.name AS entitlement, s.name AS system, e.criticality AS criticality,
+                COUNT(ue.id) AS event_rows,
+                SUM(CASE WHEN ue.count > 0 THEN 1 ELSE 0 END) AS months_used,
+                COALESCE(SUM(ue.count), 0) AS total_count,
+                MAX(CASE WHEN ue.count > 0 THEN ue.window_start END) AS last_used_month,
+                COALESCE(SUM(CASE WHEN ue.window_start <= ? THEN ue.count ELSE 0 END), 0) AS first_half,
+                COALESCE(SUM(CASE WHEN ue.window_start > ? THEN ue.count ELSE 0 END), 0) AS second_half
+            FROM assignments x
+            JOIN accounts a ON a.id = x.account_id
+            JOIN users u ON u.id = a.user_id
+            JOIN entitlements e ON e.id = x.entitlement_id
+            JOIN systems s ON s.id = e.system_id
+            LEFT JOIN usage_events ue
+              ON ue.account_id = x.account_id
+             AND ue.entitlement_id = x.entitlement_id
+            GROUP BY x.id
+            """,
+            (mid, mid),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    criticality_rank = {"high": 0, "medium": 1, "low": 2}
+    month_index = {month: index for index, month in enumerate(months)}
+    max_index = len(months) - 1
+    counts = {"dead": 0, "dormant": 0, "fading": 0, "declining": 0, "active": 0}
+    fading: list[dict[str, Any]] = []
+
+    for row in rows:
+        event_rows = int(row["event_rows"] or 0)
+        months_used = int(row["months_used"] or 0)
+        first = int(row["first_half"] or 0)
+        second = int(row["second_half"] or 0)
+
+        if event_rows == 0:
+            status = "dead"
+        elif months_used == 0:
+            status = "dormant"
+        elif second == 0 and first > 0:
+            status = "fading"
+        elif first > 0 and second * 2 < first:
+            status = "declining"
+        else:
+            status = "active"
+        counts[status] += 1
+
+        if status in ("fading", "declining"):
+            last_month = row["last_used_month"]
+            months_since = (
+                max_index - month_index.get(str(last_month), max_index)
+                if last_month
+                else max_index
+            )
+            criticality = str(row["criticality"] or "")
+            fading.append(
+                {
+                    "user_name": str(row["user_name"]),
+                    "department": str(row["department"]),
+                    "entitlement": str(row["entitlement"]),
+                    "system": str(row["system"]),
+                    "criticality": criticality or None,
+                    "months_used": months_used,
+                    "months_since_last_use": months_since,
+                    "first_half": first,
+                    "second_half": second,
+                    "status": status,
+                }
+            )
+
+    fading.sort(
+        key=lambda item: (
+            -int(item["months_since_last_use"]),
+            criticality_rank.get((item["criticality"] or "").lower(), 3),
+            item["user_name"],
+            item["entitlement"],
+        )
+    )
+    return {"months": len(months), "counts": counts, "fading_top": fading[:top_n]}
+
+
+def what_if_revoke_dead(db_path: str) -> dict[str, Any]:
+    """Что изменится, если отозвать все неиспользуемые выдачи (без реального отзыва)."""
+    not_used = """
+        NOT EXISTS (
+            SELECT 1 FROM usage_events ue
+            WHERE ue.account_id = x.account_id
+              AND ue.entitlement_id = x.entitlement_id
+        )
+    """
+    conn = _connect(db_path)
+    try:
+        total = _count(conn, "SELECT COUNT(*) FROM assignments")
+        dead = _count(conn, f"SELECT COUNT(*) FROM assignments x WHERE {not_used}")
+        dead_high = _count(
+            conn,
+            f"""
+            SELECT COUNT(*) FROM assignments x
+            JOIN entitlements e ON e.id = x.entitlement_id
+            WHERE e.criticality = 'high' AND {not_used}
+            """,
+        )
+        affected_users = _count(
+            conn,
+            f"""
+            SELECT COUNT(DISTINCT a.user_id)
+            FROM assignments x JOIN accounts a ON a.id = x.account_id
+            WHERE {not_used}
+            """,
+        )
+        users_with_assignments = _count(
+            conn,
+            "SELECT COUNT(DISTINCT a.user_id) FROM assignments x JOIN accounts a ON a.id = x.account_id",
+        )
+        users_with_used = _count(
+            conn,
+            """
+            SELECT COUNT(*) FROM (
+                SELECT a.user_id
+                FROM assignments x JOIN accounts a ON a.id = x.account_id
+                WHERE EXISTS (
+                    SELECT 1 FROM usage_events ue
+                    WHERE ue.account_id = x.account_id
+                      AND ue.entitlement_id = x.entitlement_id
+                )
+                GROUP BY a.user_id
+            )
+            """,
+        )
+        accounts_with_assignments = _count(
+            conn,
+            "SELECT COUNT(DISTINCT account_id) FROM assignments",
+        )
+        accounts_with_used = _count(
+            conn,
+            """
+            SELECT COUNT(*) FROM (
+                SELECT x.account_id
+                FROM assignments x
+                WHERE EXISTS (
+                    SELECT 1 FROM usage_events ue
+                    WHERE ue.account_id = x.account_id
+                      AND ue.entitlement_id = x.entitlement_id
+                )
+                GROUP BY x.account_id
+            )
+            """,
+        )
+    finally:
+        conn.close()
+
+    return {
+        "total_assignments": total,
+        "dead_assignments": dead,
+        "remaining_assignments": total - dead,
+        "dead_high_criticality": dead_high,
+        "affected_users": affected_users,
+        "users_losing_all_access": users_with_assignments - users_with_used,
+        "accounts_becoming_empty": accounts_with_assignments - accounts_with_used,
+    }
+
+
+def sod_candidates(
+    db_path: str, min_users: int = 5, top_n: int = 10
+) -> list[dict[str, Any]]:
+    """Пары критичных прав, которые часто встречаются вместе, но не описаны правилом SoD.
+
+    lift = фактическая совместная встречаемость / ожидаемая при независимости.
+    """
+    conn = _connect(db_path)
+    try:
+        entitlements = conn.execute(
+            """
+            SELECT e.id AS id, e.name AS name, s.name AS system, e.criticality AS criticality
+            FROM entitlements e JOIN systems s ON s.id = e.system_id
+            WHERE e.criticality IN ('high', 'critical')
+            ORDER BY e.id
+            """
+        ).fetchall()
+        holders: dict[int, set[int]] = {}
+        for user_id, entitlement_id in conn.execute(
+            """
+            SELECT DISTINCT a.user_id, x.entitlement_id
+            FROM accounts a JOIN assignments x ON x.account_id = a.id
+            """
+        ):
+            holders.setdefault(int(entitlement_id), set()).add(int(user_id))
+        rules = {
+            (min(int(a), int(b)), max(int(a), int(b)))
+            for a, b in conn.execute("SELECT entitlement_a, entitlement_b FROM sod_rules")
+        }
+    finally:
+        conn.close()
+
+    info = {
+        int(row["id"]): (
+            str(row["name"]),
+            str(row["system"]),
+            str(row["criticality"] or ""),
+        )
+        for row in entitlements
+    }
+    ids = sorted(info)
+    total_users = len({user for users in holders.values() for user in users})
+
+    candidates: list[dict[str, Any]] = []
+    for i, a_id in enumerate(ids):
+        for b_id in ids[i + 1 :]:
+            if (a_id, b_id) in rules:
+                continue
+            both = holders.get(a_id, set()) & holders.get(b_id, set())
+            if len(both) < min_users:
+                continue
+            expected = (
+                float(len(holders.get(a_id, set())))
+                * float(len(holders.get(b_id, set())))
+                / float(total_users)
+                if total_users
+                else 0.0
+            )
+            lift = float(len(both)) / expected if expected > 0 else 0.0
+            candidates.append(
+                {
+                    "entitlement_a": info[a_id][0],
+                    "entitlement_b": info[b_id][0],
+                    "system_a": info[a_id][1],
+                    "system_b": info[b_id][1],
+                    "users": len(both),
+                    "lift": round(lift, 2),
+                    "severity": (
+                        "high"
+                        if "high" in (info[a_id][2], info[b_id][2])
+                        else "medium"
+                    ),
+                }
+            )
+
+    candidates.sort(
+        key=lambda item: (
+            -float(item["lift"]),
+            -int(item["users"]),
+            item["entitlement_a"],
+            item["entitlement_b"],
+        )
+    )
+    return candidates[: max(int(top_n), 0)]

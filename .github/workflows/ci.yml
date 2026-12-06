@@ -6,15 +6,24 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Приёмочные тесты
+      - name: Установка
+        run: python -m pip install -e ".[dev]"
+      - name: Линтер
+        run: python -m ruff check .
+      - name: Типы
+        run: python -m mypy accessminer
+      - name: Тесты
         run: python -m unittest discover -s tests -v
+      - name: Консольная команда
+        run: python -m accessminer --help

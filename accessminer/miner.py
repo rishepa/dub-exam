@@ -125,6 +125,42 @@ def apriori(
     return result
 
 
+def role_hierarchy(roles: list[dict[str, Any]]) -> dict[str, Any]:
+    """Иерархия найденных ролей по включению наборов прав.
+
+    Для каждой роли ищется минимальная роль-надмножество. Роль считается
+    избыточной, если её пользователи и права уже покрыты родителем.
+    Возвращает {"edges", "roots", "redundant_roles", "redundant_indexes", "parents"}.
+    """
+    items = [set(role["items"]) for role in roles]
+    users = [set(role["users"]) for role in roles]
+
+    parents: list[int | None] = []
+    for i, own in enumerate(items):
+        best: int | None = None
+        best_size: int | None = None
+        for j, other in enumerate(items):
+            if i == j or not own < other:
+                continue
+            size = len(other)
+            if best_size is None or size < best_size or (size == best_size and best is not None and j < best):
+                best, best_size = j, size
+        parents.append(best)
+
+    redundant = [
+        index
+        for index, parent in enumerate(parents)
+        if parent is not None and users[index] <= users[parent]
+    ]
+    return {
+        "edges": sum(1 for parent in parents if parent is not None),
+        "roots": sum(1 for parent in parents if parent is None),
+        "redundant_roles": len(redundant),
+        "redundant_indexes": redundant,
+        "parents": parents,
+    }
+
+
 def mine_roles(
     db_path: str,
     min_support: int = 15,
@@ -208,4 +244,10 @@ def mine_roles(
     exceptions = [list(pair) for pair in sorted(total_pairs - covered)]
 
     metrics = role_model_metrics(db_path, roles, exceptions)
-    return {"roles": roles, "exceptions": exceptions, "metrics": metrics}
+    hierarchy = role_hierarchy(roles)
+    return {
+        "roles": roles,
+        "exceptions": exceptions,
+        "metrics": metrics,
+        "hierarchy": hierarchy,
+    }

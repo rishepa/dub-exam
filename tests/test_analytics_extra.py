@@ -128,6 +128,90 @@ class AnalyticsExtraTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             analytics.savings_estimate(self.db_path, -1)
 
+    def test_usage_trends(self) -> None:
+        self.seed_base()
+        next_id = 1
+        for entitlement_id in range(1, 6):
+            next_id = self.assign(next_id, 1, entitlement_id)
+        self.conn.executemany(
+            "INSERT INTO usage_events VALUES (?,?,?,?,?,?)",
+            [
+                (1, 1, 1, "2026-01-01", 5, "2026-01-01"),   # затухает
+                (2, 1, 2, "2026-01-01", 10, "2026-10-01"),  # снижается
+                (3, 1, 2, "2026-10-01", 1, "2026-10-01"),
+                (4, 1, 3, "2026-01-01", 5, "2026-10-01"),   # активно
+                (5, 1, 3, "2026-06-01", 1, "2026-10-01"),
+                (6, 1, 3, "2026-10-01", 5, "2026-10-01"),
+                (7, 1, 5, "2026-01-01", 0, None),           # спит
+                # право 4 без событий -> dead
+            ],
+        )
+        self.conn.commit()
+
+        trends = analytics.usage_trends(self.db_path)
+        self.assertEqual(trends["months"], 3)
+        self.assertEqual(trends["counts"]["dead"], 1)
+        self.assertEqual(trends["counts"]["dormant"], 1)
+        self.assertEqual(trends["counts"]["fading"], 1)
+        self.assertEqual(trends["counts"]["declining"], 1)
+        self.assertEqual(trends["counts"]["active"], 1)
+        self.assertEqual(trends["fading_top"][0]["entitlement"], "Право 1")
+        self.assertEqual(trends["fading_top"][0]["months_since_last_use"], 2)
+
+    def test_dead_access_by_department(self) -> None:
+        self.seed_base(users=2)
+        self.assign(1, 1, 1)
+        self.assign(2, 2, 2)
+        self.conn.execute(
+            "INSERT INTO usage_events VALUES (1,2,2,'2026-01-01',3,'2026-01-01')"
+        )
+        self.conn.commit()
+
+        rows = analytics.dead_access_by_department(self.db_path)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["department"], "ИТ")
+        self.assertEqual(rows[0]["total"], 2)
+        self.assertEqual(rows[0]["dead"], 1)
+        self.assertEqual(rows[0]["rate"], 0.5)
+
+    def test_what_if_revoke_dead(self) -> None:
+        self.seed_base(users=2)
+        next_id = self.assign(1, 1, 1)  # мёртвое
+        self.assign(next_id, 2, 2)      # используемое
+        self.conn.execute(
+            "INSERT INTO usage_events VALUES (1,2,2,'2026-01-01',3,'2026-01-01')"
+        )
+        self.conn.commit()
+
+        result = analytics.what_if_revoke_dead(self.db_path)
+        self.assertEqual(result["total_assignments"], 2)
+        self.assertEqual(result["dead_assignments"], 1)
+        self.assertEqual(result["remaining_assignments"], 1)
+        self.assertEqual(result["affected_users"], 1)
+        self.assertEqual(result["users_losing_all_access"], 1)
+        self.assertEqual(result["accounts_becoming_empty"], 1)
+        self.assertEqual(result["dead_high_criticality"], 1)
+
+    def test_sod_candidates(self) -> None:
+        self.seed_base(users=5)
+        next_id = 1
+        for uid in range(1, 6):
+            next_id = self.assign(next_id, uid, 1)
+            next_id = self.assign(next_id, uid, 2)
+        self.conn.commit()
+
+        candidates = analytics.sod_candidates(self.db_path, min_users=3)
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["users"], 5)
+        self.assertIn(
+            "Право 1",
+            (candidates[0]["entitlement_a"], candidates[0]["entitlement_b"]),
+        )
+
+        self.conn.execute("INSERT INTO sod_rules VALUES (1,1,2,'high')")
+        self.conn.commit()
+        self.assertEqual(analytics.sod_candidates(self.db_path, min_users=3), [])
+
     def test_legacy_roles_report(self) -> None:
         self.seed_base()
         c = self.conn

@@ -10,11 +10,17 @@ from __future__ import annotations
 import os
 import sqlite3
 
-from .db import create_database, load_directory, query_all
+from .db import create_database, load_directory
 
 
-def ingest(csv_dir: str, db_path: str) -> dict:
-    """Создать БД, загрузить все CSV из каталога.
+def ingest(
+    csv_dir: str,
+    db_path: str,
+    *,
+    column_map: dict[str, dict[str, str]] | None = None,
+    input_format: str = "auto",
+) -> dict:
+    """Создать БД, загрузить все таблицы из каталога (CSV или JSON).
 
     Загрузка идёт во временный файл: при любой ошибке старая БД остаётся целой.
     Возвращает {"counts": {таблица: число строк}, "path": db_path,
@@ -26,7 +32,9 @@ def ingest(csv_dir: str, db_path: str) -> dict:
 
     conn = create_database(tmp_path)
     try:
-        counts = load_directory(conn, csv_dir)
+        counts = load_directory(
+            conn, csv_dir, column_map=column_map, input_format=input_format
+        )
         fk_violations = len(conn.execute("PRAGMA foreign_key_check").fetchall())
     except Exception:
         conn.close()

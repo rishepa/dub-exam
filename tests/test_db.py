@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import tempfile
@@ -38,6 +39,28 @@ class DbTest(unittest.TestCase):
             fh.write("id,name,kind\n1,AD,directory\n")
         inserted = db.load_csv_file(self.conn, "systems", path)
         self.assertEqual(inserted, 1)
+
+    def test_column_mapping(self) -> None:
+        path = os.path.join(self.tmp, "systems_foreign.csv")
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write("system_id,system_name,system_kind\n1,AD,directory\n")
+        inserted = db.load_csv_file(
+            self.conn,
+            "systems",
+            path,
+            {"id": "system_id", "name": "system_name", "kind": "system_kind"},
+        )
+        self.assertEqual(inserted, 1)
+        row = self.conn.execute("SELECT id, name, kind FROM systems").fetchone()
+        self.assertEqual(tuple(row), (1, "AD", "directory"))
+
+    def test_json_input(self) -> None:
+        path = os.path.join(self.tmp, "systems.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"rows": [{"id": 1, "name": "AD", "kind": "directory"}]}, fh)
+        inserted = db.load_json_file(self.conn, "systems", path)
+        self.assertEqual(inserted, 1)
+        self.assertEqual(db.count(self.conn, "systems"), 1)
 
     def test_missing_column(self) -> None:
         path = self.write_csv("systems.csv", "id,name", ["1,AD"])

@@ -400,7 +400,7 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
         user_by_id[uid][6] = "terminated"
 
     # Руководители — только внутри своего отдела.
-    for dept, ids in dept_user_ids.items():
+    for ids in dept_user_ids.values():
         if not ids:
             continue
         active_ids = [uid for uid in ids if user_by_id[uid][6] == "active"]
@@ -521,7 +521,7 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
         thirteen_pool = [uid for uid in accounting_uids if uid != outlier_uid]
         thirteen_uids = set(rng.sample(thirteen_pool, min(2, len(thirteen_pool))))
         picks = rng.sample(extra_candidates, min(len(thirteen_uids), len(extra_candidates)))
-        for uid, eid in zip(sorted(thirteen_uids), picks):
+        for uid, eid in zip(sorted(thirteen_uids), picks, strict=True):
             thirteen_extra[uid] = eid
         outlier_rights = rng.sample(accounting_pool, min(31, len(accounting_pool)))
 
@@ -601,17 +601,17 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
         account_id = row[1]
         entitlement_id = row[2]
         activity = rng.choice([0.05, 0.15, 0.30, 0.50, 0.70, 0.90])
-        counts: list[int] = []
+        month_counts: list[int] = []
         for _month in MONTHS:
             if rng.random() < activity:
-                counts.append(rng.randint(1, 20))
+                month_counts.append(rng.randint(1, 20))
             else:
-                counts.append(0)
+                month_counts.append(0)
         last_used = ""
-        for month, cnt in zip(MONTHS, counts):
+        for month, cnt in zip(MONTHS, month_counts, strict=True):
             if cnt > 0:
                 last_used = f"{month}-01"
-        for month, cnt in zip(MONTHS, counts):
+        for month, cnt in zip(MONTHS, month_counts, strict=True):
             usage_events.append([
                 len(usage_events) + 1,
                 account_id,

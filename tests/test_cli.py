@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 
 from accessminer import cli
+from accessminer.model import CSV_FILES
 
 
 class CliTest(unittest.TestCase):
@@ -82,6 +84,78 @@ class CliTest(unittest.TestCase):
         self.assertIn("summary", payload)
         self.assertIn("savings", payload)
         self.assertEqual(payload["savings"]["cost_per_entitlement"], 1000.0)
+
+    def test_analyze_with_column_mapping(self) -> None:
+        data_dir = os.path.join(self.tmp, "data")
+        self.run_cli(["generate", "--users", "60", "--data-dir", data_dir])
+
+        systems = os.path.join(data_dir, "systems.csv")
+        with open(systems, encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        with open(systems, "w", encoding="utf-8", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(["system_id", "system_name", "system_kind"])
+            for row in rows:
+                writer.writerow([row["id"], row["name"], row["kind"]])
+
+        mapping_path = os.path.join(self.tmp, "mapping.json")
+        with open(mapping_path, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    "systems": {
+                        "id": "system_id",
+                        "name": "system_name",
+                        "kind": "system_kind",
+                    }
+                },
+                fh,
+            )
+
+        code, output, err = self.run_cli(
+            [
+                "analyze",
+                "--data-dir",
+                data_dir,
+                "--db",
+                os.path.join(self.tmp, "mapped.db"),
+                "--out-dir",
+                os.path.join(self.tmp, "mapped_reports"),
+                "--mapping",
+                mapping_path,
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(output)["summary"]["num_systems"], 12)
+
+    def test_analyze_json_input(self) -> None:
+        data_dir = os.path.join(self.tmp, "data")
+        self.run_cli(["generate", "--users", "60", "--data-dir", data_dir])
+        for filename in CSV_FILES.values():
+            path = os.path.join(data_dir, filename)
+            with open(path, encoding="utf-8", newline="") as fh:
+                rows = list(csv.DictReader(fh))
+            json_path = os.path.splitext(path)[0] + ".json"
+            with open(json_path, "w", encoding="utf-8") as fh:
+                json.dump(rows, fh, ensure_ascii=False)
+            os.remove(path)
+
+        code, output, err = self.run_cli(
+            [
+                "analyze",
+                "--data-dir",
+                data_dir,
+                "--db",
+                os.path.join(self.tmp, "json.db"),
+                "--out-dir",
+                os.path.join(self.tmp, "json_reports"),
+                "--input-format",
+                "json",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(output)["summary"]["num_employees"], 60)
 
     def test_analyze_missing_dir_reports_error(self) -> None:
         code, _, err = self.run_cli(

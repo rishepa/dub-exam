@@ -35,6 +35,32 @@ def sample_analysis() -> dict:
                 "status": "dead",
             }
         ],
+        "usage_trends": {
+            "months": 12,
+            "counts": {"dead": 3, "dormant": 1, "fading": 2, "declining": 1, "active": 4},
+        },
+        "dead_by_department": [
+            {"department": "ИТ", "total": 7, "dead": 3, "rate": 3 / 7},
+            {"department": "Финансы", "total": 4, "dead": 1, "rate": 0.25},
+        ],
+        "what_if": {
+            "remaining_assignments": 4,
+            "affected_users": 3,
+            "users_losing_all_access": 1,
+            "accounts_becoming_empty": 1,
+            "dead_high_criticality": 2,
+        },
+        "sod_candidates": [
+            {
+                "entitlement_a": "Право X",
+                "entitlement_b": "Право Y",
+                "system_a": "SAP",
+                "system_b": "Банк-клиент",
+                "users": 7,
+                "lift": 2.5,
+                "severity": "high",
+            }
+        ],
         "peers": [
             {
                 "user_id": 1,
@@ -102,7 +128,8 @@ def sample_analysis() -> dict:
                 "exception_count": 2,
                 "mdl_score": 20,
                 "dead_access_rate": 3 / 7,
-            }
+            },
+            "hierarchy": {"edges": 2, "roots": 1, "redundant_roles": 0},
         },
         "campaign": {
             "period": "2026-Q4",
@@ -132,6 +159,15 @@ def sample_analysis() -> dict:
                     "expired": True,
                 },
             ],
+            "sod": [
+                {
+                    "user_name": "Иванов И.",
+                    "department": "ИТ",
+                    "entitlement_a": "A",
+                    "entitlement_b": "B",
+                    "severity": "high",
+                }
+            ],
         },
         "savings": {
             "cost_per_entitlement": 1000.0,
@@ -152,8 +188,12 @@ class ReportTest(unittest.TestCase):
             "Раздел 4",
             "Раздел 5",
             "Приложение",
+            "Содержание",
             "Z-оценка",
             "Топ рисковых выдач",
+            "Неиспользуемые выдачи по отделам",
+            "Кандидаты в SoD-правила",
+            "Затухающих выдач",
             "Потенциальная экономия",
             "просрочено",
         ):
@@ -180,6 +220,13 @@ class ReportTest(unittest.TestCase):
         paths = report.write_report(out_dir, sample_analysis(), ":memory:")
         self.assertTrue(os.path.exists(paths["html"]))
         self.assertTrue(os.path.exists(paths["pdf"]))
+        self.assertTrue(os.path.exists(paths["campaign_csv"]))
+
+        with open(paths["campaign_csv"], encoding="utf-8-sig") as fh:
+            campaign_csv = fh.read()
+        self.assertIn("действие;", campaign_csv)
+        self.assertIn("подтвердить", campaign_csv)
+        self.assertIn("устранить SoD", campaign_csv)
 
         with open(paths["pdf"], "rb") as fh:
             data = fh.read()

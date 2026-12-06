@@ -13,6 +13,7 @@ HTML автономный (инлайн-стили), без внешних ре�
 
 from __future__ import annotations
 
+import csv
 import html
 import os
 from typing import Any
@@ -347,6 +348,39 @@ def _metric_table(analysis: dict[str, Any]) -> list[list[str]]:
             ["Потенциальная экономия, ₽/год", _fmt_number(savings.get("annual_savings"))]
         )
 
+    trends = _as_dict(_as_dict(analysis.get("usage_trends")).get("counts"))
+    for key, label in (
+        ("fading", "Затухающих выдач"),
+        ("declining", "Снижающих использование"),
+        ("dormant", "Спящих выдач (события без использования)"),
+    ):
+        if trends.get(key) is not None:
+            rows.append([label, _fmt_int(trends.get(key))])
+
+    what_if = _as_dict(analysis.get("what_if"))
+    for key, label in (
+        ("remaining_assignments", "Останется выдач после отзыва лишних"),
+        ("affected_users", "Затронуто сотрудников"),
+        ("users_losing_all_access", "Потеряют доступ полностью"),
+        ("accounts_becoming_empty", "Опустеет учётных записей"),
+        ("dead_high_criticality", "Лишних выдач высокой критичности"),
+    ):
+        if what_if.get(key) is not None:
+            rows.append([label, _fmt_int(what_if.get(key))])
+
+    hierarchy = _as_dict(_as_dict(analysis.get("roles_model")).get("hierarchy"))
+    for key, label in (
+        ("edges", "Связей в иерархии ролей"),
+        ("roots", "Корневых ролей"),
+        ("redundant_roles", "Избыточных ролей"),
+    ):
+        if hierarchy.get(key) is not None:
+            rows.append([label, _fmt_int(hierarchy.get(key))])
+
+    sod_candidates = _as_list(analysis.get("sod_candidates"))
+    if sod_candidates:
+        rows.append(["Кандидатов в SoD-правила", _fmt_int(len(sod_candidates))])
+
     return rows
 
 
@@ -496,6 +530,68 @@ def _risk_table(analysis: dict[str, Any]) -> list[list[str]]:
             ]
         )
     return rows
+
+
+_SOD_CANDIDATE_HEADERS = ["Право A", "Право B", "Системы", "Пользователей", "Lift"]
+_SOD_CANDIDATE_WIDTHS = [2.2, 2.2, 1.5, 0.9, 0.6]
+
+
+def _sod_candidates_table(analysis: dict[str, Any]) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for item in _as_list(analysis.get("sod_candidates")):
+        if not isinstance(item, dict):
+            continue
+        systems = _text(item.get("system_a"))
+        if item.get("system_b") and item.get("system_b") != item.get("system_a"):
+            systems += " / " + _text(item.get("system_b"))
+        rows.append(
+            [
+                _text(item.get("entitlement_a")),
+                _text(item.get("entitlement_b")),
+                systems,
+                _fmt_int(item.get("users")),
+                _fmt_number(item.get("lift")),
+            ]
+        )
+    return rows
+
+
+def _bar_items(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    """Нормализованные данные для полоски-графика по отделам."""
+    items: list[dict[str, Any]] = []
+    for item in _as_list(analysis.get("dead_by_department")):
+        if not isinstance(item, dict):
+            continue
+        try:
+            rate = float(item.get("rate") or 0.0)
+        except (TypeError, ValueError):
+            rate = 0.0
+        items.append(
+            {
+                "label": _text(item.get("department")),
+                "value": max(0.0, min(100.0, rate * 100.0)),
+                "text": f"{_fmt_pct(rate)} ({_fmt_int(item.get('dead'))}/{_fmt_int(item.get('total'))})",
+            }
+        )
+    return items
+
+
+def _bars_html(items: list[dict[str, Any]]) -> str:
+    if not items:
+        return ""
+    rows = []
+    for item in items:
+        width = max(0.0, min(100.0, float(item.get("value") or 0.0)))
+        rows.append(
+            '<div class="bar-row">'
+            f"<span>{html.escape(str(item.get('label')))}</span>"
+            '<span class="bar-track">'
+            f'<span class="bar-fill" style="width:{width:.1f}%"></span>'
+            "</span>"
+            f"<span class=\"bar-value\">{html.escape(str(item.get('text')))}</span>"
+            "</div>"
+        )
+    return '<div class="bars">' + "".join(rows) + "</div>"
 
 
 def _campaign_parts(analysis: dict[str, Any]) -> tuple[str, str] | None:
@@ -726,6 +822,36 @@ code {
   font-size: 12px;
   word-break: break-all;
 }
+.toc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 0 0 20px;
+  padding: 12px 16px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.toc a { color: var(--accent); font-size: 14px; text-decoration: none; }
+.toc a:hover { text-decoration: underline; }
+.bars { margin: 16px 0 4px; }
+.bar-row {
+  display: grid;
+  grid-template-columns: 190px 1fr 110px;
+  gap: 10px;
+  align-items: center;
+  margin: 6px 0;
+  font-size: 13px;
+}
+.bar-track {
+  display: block;
+  height: 12px;
+  overflow: hidden;
+  background: #eaecf0;
+  border-radius: 4px;
+}
+.bar-fill { display: block; height: 100%; background: var(--accent); }
+.bar-value { color: var(--muted); text-align: right; white-space: nowrap; }
 @media (max-width: 640px) {
   .report { padding: 20px 14px 40px; }
   section.act { padding: 20px 18px 22px; }
@@ -815,6 +941,8 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
     campaign_rows = _campaign_rows(analysis)
     confirm_rows = _confirm_table(analysis)
     risk_rows = _risk_table(analysis)
+    sod_candidate_rows = _sod_candidates_table(analysis)
+    bar_items = _bar_items(analysis)
 
     peer_intro = (
         "Число прав сотрудника сравнивается с медианой по его отделу "
@@ -834,6 +962,20 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         else ""
     )
 
+    toc_links = [
+        '<a href="#act-1">1. Неиспользуемые права</a>',
+        '<a href="#act-2">2. Отклонения от группы</a>',
+        '<a href="#act-3">3. Разделение обязанностей</a>',
+    ]
+    if act4 is not None:
+        toc_links.append('<a href="#act-4">4. Модель ролей</a>')
+    if campaign is not None:
+        toc_links.append('<a href="#campaign">5. Кампания подтверждения</a>')
+    toc_links.append('<a href="#appendix">Приложение</a>')
+    toc_html = (
+        '<nav class="toc" aria-label="Содержание">' + "".join(toc_links) + "</nav>\n"
+    )
+
     sections: list[str] = []
 
     sections.append(
@@ -846,6 +988,11 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         f'<p class="lead">{html.escape(act1_lead)}</p>'
         + (f'<p class="muted">{html.escape(act1_context)}</p>' if act1_context else "")
         + _table_html(_USAGE_HEADERS, usage_rows)
+        + (
+            "<h3>Неиспользуемые выдачи по отделам</h3>" + _bars_html(bar_items)
+            if bar_items
+            else ""
+        )
         + "</section>"
     )
 
@@ -905,6 +1052,12 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
             if risk_rows
             else ""
         )
+        + (
+            "<h3>Кандидаты в SoD-правила</h3>"
+            + _table_html(_SOD_CANDIDATE_HEADERS, sod_candidate_rows)
+            if sod_candidate_rows
+            else ""
+        )
         + "<h3>Качество данных</h3>"
         + _table_html(_QUALITY_HEADERS, quality_rows)
         + hash_html
@@ -928,6 +1081,7 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         '<p class="subtitle">Данные синтетические и воспроизводятся по seed. '
         "Программа только читает данные и ничего не меняет.</p>\n"
         "</header>\n"
+        + toc_html
         + "\n".join(sections)
         + "\n<footer class=\"foot\">Данные синтетические. "
         "Отчёт собран программой без внешних ресурсов.</footer>\n"
@@ -961,6 +1115,8 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     campaign_rows = _campaign_rows(analysis)
     confirm_rows = _confirm_table(analysis)
     risk_rows = _risk_table(analysis)
+    sod_candidate_rows = _sod_candidates_table(analysis)
+    bar_items = _bar_items(analysis)
 
     peer_intro = (
         "Число прав сотрудника сравнивается с медианой по его отделу "
@@ -1055,6 +1211,20 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
         blocks.append({"type": "heading", "text": "Топ рисковых выдач"})
         blocks.append(_pdf_table(_RISK_HEADERS, risk_rows, _RISK_WIDTHS))
 
+    if sod_candidate_rows:
+        blocks.append({"type": "heading", "text": "Кандидаты в SoD-правила"})
+        blocks.append(
+            _pdf_table(
+                _SOD_CANDIDATE_HEADERS,
+                sod_candidate_rows,
+                _SOD_CANDIDATE_WIDTHS,
+            )
+        )
+
+    if bar_items:
+        blocks.append({"type": "heading", "text": "Неиспользуемые выдачи по отделам"})
+        blocks.append({"type": "bars", "items": bar_items})
+
     blocks.append({"type": "heading", "text": "Качество данных"})
     if quality_rows:
         blocks.append(_pdf_table(_QUALITY_HEADERS, quality_rows, _QUALITY_WIDTHS))
@@ -1067,9 +1237,66 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     return blocks
 
 
+def write_campaign_csv(output_dir: str, analysis: dict[str, Any]) -> str:
+    """Выгрузить кампанию подтверждения в CSV для рассылки владельцам.
+
+    Разделитель «;» и UTF-8 BOM — чтобы файл корректно открывался в Excel.
+    """
+    path = os.path.join(output_dir, "campaign.csv")
+
+    def cell(value: Any) -> str:
+        return "" if value is None else str(value)
+
+    campaign = _as_dict(analysis.get("campaign"))
+    rows: list[list[str]] = []
+
+    for item in _as_list(campaign.get("revoke_top")):
+        if not isinstance(item, dict):
+            continue
+        rows.append(
+            [
+                "отозвать", cell(item.get("user_name")), cell(item.get("department")),
+                cell(item.get("system")), cell(item.get("entitlement")), "",
+                "", "", "", "не использовалось за 12 месяцев",
+            ]
+        )
+    for item in _as_list(campaign.get("confirm_top")):
+        if not isinstance(item, dict):
+            continue
+        rows.append(
+            [
+                "подтвердить", cell(item.get("user_name")), cell(item.get("department")),
+                cell(item.get("system")), cell(item.get("entitlement")), "",
+                cell(item.get("owner")), cell(item.get("expires_at")), "",
+                "исключение вне ролей",
+            ]
+        )
+    for item in _as_list(campaign.get("sod")) or _as_list(analysis.get("sod")):
+        if not isinstance(item, dict):
+            continue
+        rows.append(
+            [
+                "устранить SoD", cell(item.get("user_name")),
+                cell(item.get("department")), "", cell(item.get("entitlement_a")),
+                cell(item.get("entitlement_b")), "", "", cell(item.get("severity")),
+                "конфликт разделения обязанностей",
+            ]
+        )
+
+    headers = [
+        "действие", "сотрудник", "отдел", "система", "право", "право_2",
+        "владелец", "срок", "уровень", "комментарий",
+    ]
+    with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+        writer = csv.writer(fh, delimiter=";")
+        writer.writerow(headers)
+        writer.writerows(rows)
+    return path
+
+
 def write_report(output_dir: str, analysis: dict[str, Any], db_path: str) -> dict[str, str]:
-    """Собрать отчёт, записать HTML и PDF в `output_dir`.
-    Вернуть {"html": путь, "pdf": путь}.
+    """Собрать отчёт, записать HTML, PDF и CSV кампании в `output_dir`.
+    Вернуть {"html": путь, "pdf": путь, "campaign_csv": путь}.
     """
     os.makedirs(output_dir, exist_ok=True)
     output_dir = os.path.abspath(output_dir)
@@ -1082,5 +1309,6 @@ def write_report(output_dir: str, analysis: dict[str, Any], db_path: str) -> dic
         fh.write(html_report)
 
     pdf.render_pdf(_build_pdf_blocks(analysis), pdf_path)
+    campaign_csv = write_campaign_csv(output_dir, analysis)
 
-    return {"html": html_path, "pdf": pdf_path}
+    return {"html": html_path, "pdf": pdf_path, "campaign_csv": campaign_csv}
