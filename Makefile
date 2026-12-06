@@ -1,9 +1,17 @@
-.PHONY: demo dataset gui test clean
+.PHONY: demo analyze dataset gui test clean
 
-PY := python3
+# На Windows обычно python, на Unix — python3. Переопределяется: make PY=...
+ifeq ($(OS),Windows_NT)
+PY ?= python
+else
+PY ?= python3
+endif
 
 demo:
 	$(PY) -m accessminer demo
+
+analyze:
+	$(PY) -m accessminer analyze
 
 dataset:
 	$(PY) -m accessminer generate

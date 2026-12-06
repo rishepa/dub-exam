@@ -38,59 +38,35 @@ def run_pipeline(
     progress: ProgressFn,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Та же цепочка, что cli.run_demo, но с сообщениями о ходе выполнения."""
-    from . import analytics, miner, report, review
-    from .db import connect
-    from .generator import dataset_hash, generate
-    from .ingest import ingest, quality_report
+    from . import report
+    from .cli import collect_analysis
+    from .generator import generate
+    from .ingest import ingest
 
     os.makedirs(data_dir, exist_ok=True)
     os.makedirs(out_dir, exist_ok=True)
 
-    progress("1/6. Генерация синтетического датасета…")
+    progress("1/4. Генерация синтетического датасета…")
     gen = generate(data_dir, seed=seed, num_users=num_users)
     progress(
         f"    сотрудников {gen.get('num_users')}, систем {gen.get('num_systems')}, "
         f"прав {gen.get('num_entitlements')}, выдач {gen.get('num_assignments')}"
     )
 
-    progress("2/6. Загрузка CSV в SQLite…")
+    progress("2/4. Загрузка CSV в SQLite…")
     ing = ingest(data_dir, db_path)
     total_rows = sum(int(v) for v in ing["counts"].values())
     progress(f"    загружено таблиц {len(ing['counts'])}, строк {total_rows}")
 
-    progress("3/6. Аналитика: неиспользуемые права, группы, SoD…")
-    summary = analytics.summary_numbers(db_path)
-    dead = analytics.dead_access_rate(db_path)
-    usage_gap = analytics.usage_gap_report(db_path)
-    peers = analytics.peer_group_deviations(db_path)
-    sod = analytics.sod_violations(db_path)
+    progress("3/4. Аналитика, поиск ролей и кампания подтверждения…")
+    analysis = collect_analysis(
+        db_path,
+        generation=gen,
+        data_dir=data_dir,
+        progress=progress,
+    )
 
-    conn = connect(db_path)
-    try:
-        quality = quality_report(conn)
-    finally:
-        conn.close()
-
-    progress("4/6. Поиск ролей (Apriori и MDL)…")
-    roles_model = miner.mine_roles(db_path)
-
-    progress("5/6. Кампания подтверждения доступов…")
-    campaign = review.build_campaign(db_path, roles_model)
-
-    analysis = {
-        "summary": summary,
-        "dead_access": dead,
-        "usage_gap": usage_gap,
-        "peers": peers,
-        "sod": sod,
-        "quality": quality,
-        "roles_model": roles_model,
-        "campaign": campaign,
-        "generation": gen,
-        "dataset_hash": dataset_hash(data_dir),
-    }
-
-    progress("6/6. Сборка отчёта (HTML и PDF)…")
+    progress("4/4. Сборка отчёта (HTML и PDF)…")
     paths = report.write_report(out_dir, analysis, db_path)
 
     return analysis, paths

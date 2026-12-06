@@ -9,7 +9,7 @@ import csv
 import os
 import sqlite3
 
-from .model import CSV_FILES, SCHEMA_SQL, TABLES
+from .model import CSV_FILES, SCHEMA_SQL, TABLES, UNIQUE_KEYS
 
 
 def connect(db_path: str) -> sqlite3.Connection:
@@ -40,19 +40,52 @@ def _null_if_empty(value: str) -> str | None:
     return v
 
 
+def _check_duplicates(
+    table: str, columns: list[str], rows: list[tuple], csv_path: str
+) -> None:
+    """Явно проверить PK и бизнес-ключи до вставки: INSERT не должен молча всё затирать."""
+    id_index = columns.index("id")
+    ids = [row[id_index] for row in rows]
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"{csv_path}: повторяющиеся значения id в таблице {table}")
+
+    unique = UNIQUE_KEYS.get(table)
+    if not unique:
+        return
+    indexes = [columns.index(column) for column in unique]
+    seen: set[tuple] = set()
+    for row in rows:
+        key = tuple(row[index] for index in indexes)
+        if key in seen:
+            raise ValueError(
+                f"{csv_path}: повторяется ключ {unique} = {key} в таблице {table}"
+            )
+        seen.add(key)
+
+
 def load_csv_file(conn: sqlite3.Connection, table: str, csv_path: str) -> int:
-    """Загрузить один CSV-файл в таблицу. Возвращает число вставленных строк."""
+    """Загрузить один CSV-файл в таблицу. Возвращает число вставленных строк.
+
+    Ошибка при неполном заголовке или дублях ключей — лучше упасть, чем молча
+    потерять строки.
+    """
     columns = TABLES[table]
     with open(csv_path, newline="", encoding="utf-8") as fh:
         reader = csv.DictReader(fh)
         header = reader.fieldnames or []
+        missing = [column for column in columns if column not in header]
+        if missing:
+            raise ValueError(f"{csv_path}: отсутствуют колонки {missing}")
         # Терпимо к порядку колонок: берём по имени.
-        placeholders = ",".join("?" for _ in columns)
-        sql = f'INSERT OR REPLACE INTO {table} ({",".join(columns)}) VALUES ({placeholders})'
         rows = [
             tuple(_null_if_empty(str(row.get(c, ""))) for c in columns)
             for row in reader
         ]
+
+    _check_duplicates(table, columns, rows, csv_path)
+
+    placeholders = ",".join("?" for _ in columns)
+    sql = f'INSERT INTO {table} ({",".join(columns)}) VALUES ({placeholders})'
     conn.executemany(sql, rows)
     conn.commit()
     return len(rows)

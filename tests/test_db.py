@@ -1,0 +1,68 @@
+"""Тесты загрузки CSV в SQLite (db.py)."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import tempfile
+import unittest
+
+from accessminer import db
+
+
+class DbTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix="accessminer_db_")
+        self.db_path = os.path.join(self.tmp, "test.db")
+        self.conn = db.create_database(self.db_path)
+        self.addCleanup(self.conn.close)
+
+    def write_csv(self, name: str, header: str, rows: list[str]) -> str:
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(header + "\n")
+            for row in rows:
+                fh.write(row + "\n")
+        return path
+
+    def test_roundtrip(self) -> None:
+        path = self.write_csv("systems.csv", "id,name,kind", ["1,AD,directory", "2,SAP,erp"])
+        inserted = db.load_csv_file(self.conn, "systems", path)
+        self.assertEqual(inserted, 2)
+        self.assertEqual(db.count(self.conn, "systems"), 2)
+
+    def test_missing_column(self) -> None:
+        path = self.write_csv("systems.csv", "id,name", ["1,AD"])
+        with self.assertRaises(ValueError) as ctx:
+            db.load_csv_file(self.conn, "systems", path)
+        self.assertIn("kind", str(ctx.exception))
+
+    def test_duplicate_id(self) -> None:
+        path = self.write_csv("systems.csv", "id,name,kind", ["1,AD,directory", "1,SAP,erp"])
+        with self.assertRaises(ValueError):
+            db.load_csv_file(self.conn, "systems", path)
+
+    def test_duplicate_business_key(self) -> None:
+        systems = self.write_csv("systems.csv", "id,name,kind", ["1,AD,directory"])
+        db.load_csv_file(self.conn, "systems", systems)
+        path = self.write_csv(
+            "entitlements.csv",
+            "id,system_id,code,name,type,criticality",
+            ["1,1,CODE,Право 1,permission,high", "2,1,CODE,Право 2,permission,low"],
+        )
+        with self.assertRaises(ValueError) as ctx:
+            db.load_csv_file(self.conn, "entitlements", path)
+        self.assertIn("system_id", str(ctx.exception))
+
+    def test_foreign_key_is_enforced(self) -> None:
+        path = self.write_csv(
+            "assignments.csv",
+            "id,account_id,entitlement_id,granted_at,source",
+            ["1,999,999,2026-01-01,direct"],
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.load_csv_file(self.conn, "assignments", path)
+
+
+if __name__ == "__main__":
+    unittest.main()

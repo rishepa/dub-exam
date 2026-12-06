@@ -7,9 +7,14 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 import sqlite3
 import statistics
 from typing import Any
+
+# Веса для риск-скоринга выдач (см. risk_ranking).
+CRITICALITY_WEIGHT = {"high": 3, "medium": 2, "low": 1}
+RISK_WEIGHTS = {"base": 2, "dead": 4, "dormant": 2, "sod": 4, "peer": 1}
 
 
 def _connect(db_path: str) -> sqlite3.Connection:
@@ -97,7 +102,10 @@ def usage_gap_report(db_path: str, top_n: int = 50) -> list[dict[str, Any]]:
     """Список назначений, отсортированный по «стоимости»/риску (dead в первую очередь,
     далее по criticality, затем по давности last_used_at). Каждый элемент:
       {entitlement, system, account_login, user_name, department, criticality,
-       last_used_at (str или None), months_used (int), status ("dead"|"used")}.
+       last_used_at (str или None), months_used (int), status}.
+
+    status: "dead" — нет ни одного события; "dormant" — события есть, но ни одного
+    месяца с count > 0; "used" — право реально использовалось.
     """
     conn = _connect(db_path)
     try:
@@ -136,10 +144,17 @@ def usage_gap_report(db_path: str, top_n: int = 50) -> list[dict[str, Any]]:
         conn.close()
 
     criticality_rank = {"high": 0, "medium": 1, "low": 2}
+    status_rank = {"dead": 0, "dormant": 1, "used": 2}
     items: list[dict[str, Any]] = []
     for row in rows:
         event_count = int(row["event_count"] or 0)
-        status = "dead" if event_count == 0 else "used"
+        months_used = int(row["months_used"] or 0)
+        if event_count == 0:
+            status = "dead"
+        elif months_used == 0:
+            status = "dormant"
+        else:
+            status = "used"
         last_used_at = row["last_used_at"]
         criticality = row["criticality"]
         items.append(
@@ -151,18 +166,23 @@ def usage_gap_report(db_path: str, top_n: int = 50) -> list[dict[str, Any]]:
                 "department": str(row["department"]),
                 "criticality": str(criticality) if criticality is not None else None,
                 "last_used_at": str(last_used_at) if last_used_at is not None else None,
-                "months_used": int(row["months_used"] or 0),
+                "months_used": months_used,
                 "status": status,
             }
         )
 
     def sort_key(item: dict[str, Any]) -> tuple:
-        dead_rank = 0 if item["status"] == "dead" else 1
         crit = (item["criticality"] or "").lower()
         crit_rank = criticality_rank.get(crit, 3)
         # None/пусто — раньше (право никогда не использовалось), затем по возрастанию даты.
         last_used = item["last_used_at"] or ""
-        return (dead_rank, crit_rank, last_used, item["user_name"], item["entitlement"])
+        return (
+            status_rank.get(item["status"], 3),
+            crit_rank,
+            last_used,
+            item["user_name"],
+            item["entitlement"],
+        )
 
     items.sort(key=sort_key)
     if top_n is None:
@@ -172,8 +192,11 @@ def usage_gap_report(db_path: str, top_n: int = 50) -> list[dict[str, Any]]:
 
 def peer_group_deviations(db_path: str, top_n: int = 20) -> list[dict[str, Any]]:
     """Отклонения от медианы группы (department,title) по числу прав.
-    Каждый элемент: {user_name, department, title, rights (int), group_median (int),
-    deviation (int), group_size (int)}. Сортировать по убыванию deviation.
+    Каждый элемент: {user_id, user_name, department, title, rights, group_median,
+    group_mean, group_std, deviation, z_score, is_outlier, group_size}.
+    Сортировать по убыванию deviation.
+
+    is_outlier = группа не меньше 5 человек и |z_score| >= 2.
     """
     conn = _connect(db_path)
     try:
@@ -202,6 +225,7 @@ def peer_group_deviations(db_path: str, top_n: int = 20) -> list[dict[str, Any]]
         title = str(row["title"])
         users.append(
             {
+                "user_id": int(row["user_id"]),
                 "user_name": str(row["user_name"]),
                 "department": department,
                 "title": title,
@@ -210,24 +234,33 @@ def peer_group_deviations(db_path: str, top_n: int = 20) -> list[dict[str, Any]]
         )
         groups.setdefault((department, title), []).append(rights)
 
-    medians = {
-        key: (statistics.median(values) if values else 0)
-        for key, values in groups.items()
-    }
+    # Медиана, среднее и стандартное отклонение по каждой группе.
+    group_stats: dict[tuple[str, str], tuple[float, float, float, int]] = {}
+    for key, values in groups.items():
+        median = float(statistics.median(values)) if values else 0.0
+        mean = float(statistics.fmean(values)) if values else 0.0
+        std = float(statistics.pstdev(values)) if len(values) > 1 else 0.0
+        group_stats[key] = (median, mean, std, len(values))
 
     result: list[dict[str, Any]] = []
     for user in users:
         key = (user["department"], user["title"])
-        median = medians.get(key, 0)
-        group_size = len(groups.get(key, []))
+        median, mean, std, group_size = group_stats.get(key, (0.0, 0.0, 0.0, 0))
+        deviation = float(user["rights"]) - median
+        z_score = (float(user["rights"]) - mean) / std if std > 0 else 0.0
         result.append(
             {
+                "user_id": int(user["user_id"]),
                 "user_name": user["user_name"],
                 "department": user["department"],
                 "title": user["title"],
                 "rights": int(user["rights"]),
                 "group_median": _number(median),
-                "deviation": _number(int(user["rights"]) - median),
+                "group_mean": round(mean, 2),
+                "group_std": round(std, 2),
+                "deviation": _number(deviation),
+                "z_score": round(z_score, 2),
+                "is_outlier": bool(group_size >= 5 and abs(z_score) >= 2.0),
                 "group_size": int(group_size),
             }
         )
@@ -314,3 +347,314 @@ def sod_violations(db_path: str) -> list[dict[str, Any]]:
                 }
             )
     return result
+
+
+def account_hygiene(db_path: str) -> dict[str, Any]:
+    """Гигиена учётных записей: активные учётки уволенных, спящие и пустые учётки."""
+    conn = _connect(db_path)
+    try:
+        return {
+            "accounts_total": _count(conn, "SELECT COUNT(*) FROM accounts"),
+            "accounts_active": _count(
+                conn, "SELECT COUNT(*) FROM accounts WHERE status = 'active'"
+            ),
+            "accounts_disabled": _count(
+                conn, "SELECT COUNT(*) FROM accounts WHERE status = 'disabled'"
+            ),
+            "accounts_without_assignments": _count(
+                conn,
+                """
+                SELECT COUNT(*) FROM accounts a
+                WHERE NOT EXISTS (SELECT 1 FROM assignments x WHERE x.account_id = a.id)
+                """,
+            ),
+            "dormant_accounts": _count(
+                conn,
+                """
+                SELECT COUNT(*) FROM accounts a
+                WHERE EXISTS (SELECT 1 FROM assignments x WHERE x.account_id = a.id)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM usage_events ue
+                      WHERE ue.account_id = a.id AND ue.count > 0
+                  )
+                """,
+            ),
+            "terminated_active_accounts": _count(
+                conn,
+                """
+                SELECT COUNT(*) FROM accounts a
+                JOIN users u ON u.id = a.user_id
+                WHERE a.status = 'active' AND u.status = 'terminated'
+                """,
+            ),
+            "terminated_users_with_active_accounts": _count(
+                conn,
+                """
+                SELECT COUNT(DISTINCT u.id) FROM accounts a
+                JOIN users u ON u.id = a.user_id
+                WHERE a.status = 'active' AND u.status = 'terminated'
+                """,
+            ),
+        }
+    finally:
+        conn.close()
+
+
+def exception_hygiene(db_path: str, as_of: str | None = None) -> dict[str, Any]:
+    """Гигиена исключений: просроченные, без владельца, у уволенного владельца,
+    выданные на право, которым пользователь ни разу не воспользовался."""
+    reference = as_of or _dt.date.today().isoformat()
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT e.id AS id, e.user_id AS user_id, e.entitlement_id AS entitlement_id,
+                   e.owner_id AS owner_id, e.expires_at AS expires_at,
+                   u.name AS user_name, o.name AS owner_name, o.status AS owner_status,
+                   en.name AS entitlement, s.name AS system
+            FROM exceptions e
+            JOIN users u ON u.id = e.user_id
+            JOIN entitlements en ON en.id = e.entitlement_id
+            JOIN systems s ON s.id = en.system_id
+            LEFT JOIN users o ON o.id = e.owner_id
+            ORDER BY e.id
+            """
+        ).fetchall()
+        used_pairs = {
+            (int(r[0]), int(r[1]))
+            for r in conn.execute(
+                """
+                SELECT DISTINCT a.user_id, ue.entitlement_id
+                FROM usage_events ue
+                JOIN accounts a ON a.id = ue.account_id
+                WHERE ue.count > 0
+                """
+            )
+        }
+    finally:
+        conn.close()
+
+    expired = without_owner = owner_terminated = on_unused = 0
+    expired_top: list[dict[str, Any]] = []
+    for row in rows:
+        expires_at = row["expires_at"]
+        if expires_at and str(expires_at) < reference:
+            expired += 1
+            if len(expired_top) < 10:
+                expired_top.append(
+                    {
+                        "user_name": str(row["user_name"]),
+                        "entitlement": str(row["entitlement"]),
+                        "system": str(row["system"]),
+                        "owner_name": str(row["owner_name"]) if row["owner_name"] else None,
+                        "expires_at": str(expires_at),
+                    }
+                )
+        if row["owner_id"] is None:
+            without_owner += 1
+        if row["owner_status"] == "terminated":
+            owner_terminated += 1
+        if (int(row["user_id"]), int(row["entitlement_id"])) not in used_pairs:
+            on_unused += 1
+
+    return {
+        "as_of": reference,
+        "total": len(rows),
+        "expired": expired,
+        "without_owner": without_owner,
+        "owner_terminated": owner_terminated,
+        "on_unused": on_unused,
+        "expired_top": expired_top,
+    }
+
+
+def legacy_roles_report(db_path: str) -> dict[str, Any]:
+    """Что происходит с 2800 легаси-ролями: сколько реально назначено и используется."""
+    conn = _connect(db_path)
+    try:
+        total = _count(conn, "SELECT COUNT(*) FROM roles")
+        assigned = _count(conn, "SELECT COUNT(DISTINCT role_id) FROM role_assignments")
+        assignments = _count(conn, "SELECT COUNT(*) FROM role_assignments")
+        users = _count(conn, "SELECT COUNT(DISTINCT user_id) FROM role_assignments")
+        multi = _count(
+            conn,
+            """
+            SELECT COUNT(*) FROM (
+                SELECT user_id FROM role_assignments
+                GROUP BY user_id HAVING COUNT(DISTINCT role_id) > 1
+            )
+            """,
+        )
+        twins = _count(conn, "SELECT COUNT(*) FROM roles WHERE name LIKE 'ROLE_%_BASE_%'")
+        tmp = _count(conn, "SELECT COUNT(*) FROM roles WHERE name LIKE '%TMP%'")
+        duplicate_names = _count(
+            conn,
+            """
+            SELECT COUNT(*) FROM (
+                SELECT name FROM roles GROUP BY name HAVING COUNT(*) > 1
+            )
+            """,
+        )
+    finally:
+        conn.close()
+
+    unused = total - assigned
+    return {
+        "total_roles": total,
+        "assigned_roles": assigned,
+        "unused_roles": unused,
+        "unused_share": (float(unused) / float(total)) if total else 0.0,
+        "role_assignments": assignments,
+        "users_with_roles": users,
+        "users_with_multiple_roles": multi,
+        "avg_roles_per_user": (float(assignments) / float(users)) if users else 0.0,
+        "twin_roles": twins,
+        "tmp_roles": tmp,
+        "duplicate_role_names": duplicate_names,
+    }
+
+
+def risk_ranking(db_path: str, top_n: int = 10) -> list[dict[str, Any]]:
+    """Топ выдач по риск-оценке.
+
+    score = base * вес(критичность) + штраф за отсутствие использования
+            + штраф за SoD + штраф за отклонение от группы.
+    Веса заданы в RISK_WEIGHTS, их легко обосновать и изменить.
+    """
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                a.user_id AS user_id, u.name AS user_name, u.department AS department,
+                e.id AS entitlement_id, e.name AS entitlement, s.name AS system,
+                e.criticality AS criticality,
+                COALESCE(ue.event_count, 0) AS event_count,
+                COALESCE(ue.months_used, 0) AS months_used
+            FROM assignments x
+            JOIN accounts a ON a.id = x.account_id
+            JOIN users u ON u.id = a.user_id
+            JOIN entitlements e ON e.id = x.entitlement_id
+            JOIN systems s ON s.id = e.system_id
+            LEFT JOIN (
+                SELECT
+                    account_id, entitlement_id, COUNT(*) AS event_count,
+                    COUNT(DISTINCT CASE WHEN count > 0 THEN window_start END) AS months_used
+                FROM usage_events
+                GROUP BY account_id, entitlement_id
+            ) ue
+              ON ue.account_id = x.account_id
+             AND ue.entitlement_id = x.entitlement_id
+            """
+        ).fetchall()
+
+        holders: dict[int, set[int]] = {}
+        for user_id, entitlement_id in conn.execute(
+            """
+            SELECT DISTINCT a.user_id, x.entitlement_id
+            FROM accounts a JOIN assignments x ON x.account_id = a.id
+            """
+        ):
+            holders.setdefault(int(entitlement_id), set()).add(int(user_id))
+        rules = [
+            (int(row[0]), int(row[1]))
+            for row in conn.execute("SELECT entitlement_a, entitlement_b FROM sod_rules")
+        ]
+    finally:
+        conn.close()
+
+    # Права, которые держат оба конца SoD-пары.
+    sod_flags: set[tuple[int, int]] = set()
+    for a_id, b_id in rules:
+        for user_id in holders.get(a_id, set()) & holders.get(b_id, set()):
+            sod_flags.add((user_id, a_id))
+            sod_flags.add((user_id, b_id))
+
+    outlier_users = {
+        int(item["user_id"])
+        for item in peer_group_deviations(db_path, top_n=None)
+        if item.get("is_outlier") and item.get("user_id") is not None
+    }
+
+    ranked: list[dict[str, Any]] = []
+    for row in rows:
+        user_id = int(row["user_id"])
+        entitlement_id = int(row["entitlement_id"])
+        event_count = int(row["event_count"] or 0)
+        months_used = int(row["months_used"] or 0)
+        if event_count == 0:
+            status = "dead"
+        elif months_used == 0:
+            status = "dormant"
+        else:
+            status = "used"
+
+        criticality = (row["criticality"] or "").lower()
+        crit_weight = CRITICALITY_WEIGHT.get(criticality, 1)
+        score = RISK_WEIGHTS["base"] * crit_weight
+        reasons: list[str] = []
+
+        if status == "dead":
+            score += RISK_WEIGHTS["dead"]
+            reasons.append("нет событий использования")
+        elif status == "dormant":
+            score += RISK_WEIGHTS["dormant"]
+            reasons.append("нет фактического использования")
+
+        if (user_id, entitlement_id) in sod_flags:
+            score += RISK_WEIGHTS["sod"]
+            reasons.append("участвует в SoD-конфликте")
+        if user_id in outlier_users:
+            score += RISK_WEIGHTS["peer"]
+            reasons.append("прав больше медианы группы")
+        if crit_weight >= 3:
+            reasons.append("высокая критичность")
+
+        ranked.append(
+            {
+                "user_name": str(row["user_name"]),
+                "department": str(row["department"]),
+                "entitlement": str(row["entitlement"]),
+                "system": str(row["system"]),
+                "criticality": (
+                    str(row["criticality"]) if row["criticality"] is not None else None
+                ),
+                "status": status,
+                "score": int(score),
+                "reasons": reasons,
+            }
+        )
+
+    ranked.sort(key=lambda item: (-int(item["score"]), item["user_name"], item["entitlement"]))
+
+    # Одно право у одного человека могло прийти через разные учётки — схлопываем.
+    unique: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in ranked:
+        key = (item["user_name"], item["entitlement"])
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+
+    if top_n is None:
+        return unique
+    return unique[: max(int(top_n), 0)]
+
+
+def savings_estimate(db_path: str, cost_per_entitlement: float) -> dict[str, Any]:
+    """Оценка годовой экономии, если отозвать все неиспользуемые выдачи.
+
+    Стоимость задаёт пользователь (--cost-per-entitlement), ничего не выдумываем.
+    """
+    cost = float(cost_per_entitlement)
+    conn = _connect(db_path)
+    try:
+        dead = _dead_access(conn)
+    finally:
+        conn.close()
+    return {
+        "cost_per_entitlement": cost,
+        "dead_assignments": int(dead["dead"]),
+        "annual_savings": float(dead["dead"]) * cost,
+    }

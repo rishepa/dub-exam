@@ -131,7 +131,29 @@ CREATE TABLE IF NOT EXISTS reviews (
     decision TEXT,
     decided_at TEXT
 );
+
+-- Индексы под реальные запросы аналитики и отчётов (кроме автоиндексов PK/UNIQUE).
+CREATE INDEX IF NOT EXISTS idx_users_dept_title ON users(department, title);
+CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id);
+CREATE INDEX IF NOT EXISTS idx_accounts_system ON accounts(system_id);
+CREATE INDEX IF NOT EXISTS idx_assignments_entitlement ON assignments(entitlement_id);
+CREATE INDEX IF NOT EXISTS idx_usage_pair ON usage_events(account_id, entitlement_id);
+CREATE INDEX IF NOT EXISTS idx_usage_entitlement ON usage_events(entitlement_id);
+CREATE INDEX IF NOT EXISTS idx_role_assignments_user ON role_assignments(user_id);
+CREATE INDEX IF NOT EXISTS idx_role_assignments_role ON role_assignments(role_id);
+CREATE INDEX IF NOT EXISTS idx_exceptions_user ON exceptions(user_id);
+CREATE INDEX IF NOT EXISTS idx_exceptions_entitlement ON exceptions(entitlement_id);
+CREATE INDEX IF NOT EXISTS idx_sod_rules_a ON sod_rules(entitlement_a);
+CREATE INDEX IF NOT EXISTS idx_sod_rules_b ON sod_rules(entitlement_b);
 """
+
+
+# Бизнес-ключи, которые должны быть уникальны в CSV (проверяются при загрузке).
+UNIQUE_KEYS: dict[str, tuple[str, ...]] = {
+    "accounts": ("system_id", "login"),
+    "entitlements": ("system_id", "code"),
+    "assignments": ("account_id", "entitlement_id"),
+}
 
 
 # --- Константы/домены, общие для всех модулей -------------------------------

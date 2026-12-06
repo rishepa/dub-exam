@@ -188,8 +188,9 @@ _PEER_HEADERS = [
     "Прав",
     "Медиана группы",
     "Отклонение",
+    "Z-оценка",
 ]
-_PEER_WIDTHS = [2.4, 1.7, 2.1, 0.9, 1.2, 1.2]
+_PEER_WIDTHS = [2.2, 1.6, 2.0, 0.8, 1.1, 1.1, 0.9]
 
 _SOD_HEADERS = ["Сотрудник", "Отдел", "Право A", "Право B", "Уровень"]
 _SOD_WIDTHS = [1.9, 1.45, 2.55, 2.55, 1.55]
@@ -229,6 +230,7 @@ def _peer_table(analysis: dict[str, Any]) -> list[list[str]]:
             _fmt_int(item.get("rights")),
             _fmt_number(item.get("group_median")),
             _fmt_signed(item.get("deviation")),
+            _fmt_number(item.get("z_score")),
         ])
     return rows
 
@@ -302,6 +304,48 @@ def _metric_table(analysis: dict[str, Any]) -> list[list[str]]:
             rows.append(["Без единого использования", _fmt_int(dead.get("dead"))])
         if dead.get("rate") is not None:
             rows.append(["Доля неиспользуемых выдач", _fmt_pct(dead.get("rate"))])
+
+    hygiene = _as_dict(analysis.get("account_hygiene"))
+    for key, label in (
+        ("accounts_total", "Учётных записей всего"),
+        ("accounts_without_assignments", "Учёток без назначений"),
+        ("dormant_accounts", "Спящих учёток"),
+        ("terminated_active_accounts", "Активных учёток уволенных"),
+    ):
+        if hygiene.get(key) is not None:
+            rows.append([label, _fmt_int(hygiene.get(key))])
+
+    exceptions = _as_dict(analysis.get("exception_hygiene"))
+    for key, label in (
+        ("total", "Исключений всего"),
+        ("expired", "Просроченных исключений"),
+        ("without_owner", "Исключений без владельца"),
+        ("on_unused", "Исключений на неиспользуемые права"),
+    ):
+        if exceptions.get(key) is not None:
+            rows.append([label, _fmt_int(exceptions.get(key))])
+
+    legacy = _as_dict(analysis.get("legacy_roles"))
+    for key, label, is_pct in (
+        ("total_roles", "Легаси-ролей", False),
+        ("assigned_roles", "Ролей с назначениями", False),
+        ("unused_roles", "Неиспользуемых ролей", False),
+        ("unused_share", "Доля неиспользуемых ролей", True),
+        ("twin_roles", "Ролей-близнецов", False),
+    ):
+        value = legacy.get(key)
+        if value is None:
+            continue
+        rows.append([label, _fmt_pct(value) if is_pct else _fmt_int(value)])
+
+    savings = _as_dict(analysis.get("savings"))
+    if savings:
+        rows.append(
+            ["Стоимость одной выдачи, ₽/год", _fmt_number(savings.get("cost_per_entitlement"))]
+        )
+        rows.append(
+            ["Потенциальная экономия, ₽/год", _fmt_number(savings.get("annual_savings"))]
+        )
 
     return rows
 
@@ -412,6 +456,32 @@ def _confirm_table(analysis: dict[str, Any]) -> list[list[str]]:
             _text(owner) if owner else "нет владельца",
             f"{_fmt_int(item.get('expires_in_days'))} дн.",
         ])
+    return rows
+
+
+_RISK_HEADERS = ["Сотрудник", "Право", "Система", "Риск", "Причины"]
+_RISK_WIDTHS = [1.7, 2.2, 1.3, 0.7, 2.8]
+
+
+def _risk_table(analysis: dict[str, Any]) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for item in _as_list(analysis.get("risk_top")):
+        if not isinstance(item, dict):
+            continue
+        reasons = item.get("reasons") or []
+        if isinstance(reasons, list):
+            reasons_text = "; ".join(str(reason) for reason in reasons)
+        else:
+            reasons_text = str(reasons)
+        rows.append(
+            [
+                _text(item.get("user_name")),
+                _text(item.get("entitlement")),
+                _text(item.get("system")),
+                _fmt_int(item.get("score")),
+                reasons_text or _DASH,
+            ]
+        )
     return rows
 
 
@@ -731,6 +801,7 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
     campaign = _campaign_parts(analysis)
     campaign_rows = _campaign_rows(analysis)
     confirm_rows = _confirm_table(analysis)
+    risk_rows = _risk_table(analysis)
 
     peer_intro = (
         "Число прав сотрудника сравнивается с медианой по его отделу "
@@ -816,6 +887,11 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         "<p>Все числа получены прямыми запросами к базе.</p>"
         + _metric_table_html(metric_rows)
         + appendix_extra
+        + (
+            "<h3>Топ рисковых выдач</h3>" + _table_html(_RISK_HEADERS, risk_rows)
+            if risk_rows
+            else ""
+        )
         + "<h3>Качество данных</h3>"
         + _table_html(_QUALITY_HEADERS, quality_rows)
         + hash_html
@@ -871,6 +947,7 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     campaign = _campaign_parts(analysis)
     campaign_rows = _campaign_rows(analysis)
     confirm_rows = _confirm_table(analysis)
+    risk_rows = _risk_table(analysis)
 
     peer_intro = (
         "Число прав сотрудника сравнивается с медианой по его отделу "
@@ -960,6 +1037,10 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     if role_model_rows:
         blocks.append({"type": "heading", "text": "Модель ролей"})
         blocks.append(_pdf_table(_METRIC_HEADERS, role_model_rows, _METRIC_WIDTHS))
+
+    if risk_rows:
+        blocks.append({"type": "heading", "text": "Топ рисковых выдач"})
+        blocks.append(_pdf_table(_RISK_HEADERS, risk_rows, _RISK_WIDTHS))
 
     blocks.append({"type": "heading", "text": "Качество данных"})
     if quality_rows:

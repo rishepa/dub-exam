@@ -23,9 +23,14 @@ def ingest(csv_dir: str, db_path: str) -> dict:
     conn = create_database(db_path)
     try:
         counts = load_directory(conn, csv_dir)
+        fk_violations = len(conn.execute("PRAGMA foreign_key_check").fetchall())
     finally:
         conn.close()
-    return {"counts": counts, "path": db_path}
+    return {
+        "counts": counts,
+        "path": db_path,
+        "foreign_key_violations": fk_violations,
+    }
 
 
 def _one(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
@@ -60,5 +65,39 @@ def quality_report(conn: sqlite3.Connection) -> list[dict]:
 
     n = _one(conn, "SELECT COUNT(*) FROM accounts a WHERE a.status='active' AND EXISTS (SELECT 1 FROM users u WHERE u.id=a.user_id AND u.status='terminated')")
     checks.append({"check": "terminated_users_active_accounts", "level": "error", "message": "Активные учётные записи уволенных сотрудников", "count": n})
+
+    n = _one(conn, "SELECT COUNT(*) FROM (SELECT account_id, entitlement_id FROM assignments GROUP BY account_id, entitlement_id HAVING COUNT(*) > 1)")
+    checks.append({"check": "duplicate_assignments", "level": "error", "message": "Дубли назначений (учётка × право)", "count": n})
+
+    n = _one(conn, """
+        SELECT COUNT(*) FROM assignments x
+        JOIN accounts a ON a.id = x.account_id
+        JOIN entitlements e ON e.id = x.entitlement_id
+        WHERE a.system_id != e.system_id
+    """)
+    checks.append({"check": "cross_system_assignments", "level": "error", "message": "Право из другой системы выдано на учётку", "count": n})
+
+    n = _one(conn, """
+        SELECT COUNT(*) FROM usage_events u
+        WHERE NOT EXISTS (
+            SELECT 1 FROM assignments x
+            WHERE x.account_id = u.account_id AND x.entitlement_id = u.entitlement_id
+        )
+    """)
+    checks.append({"check": "usage_without_assignment", "level": "warning", "message": "События использования без назначения", "count": n})
+
+    n = _one(conn, "SELECT COUNT(*) FROM usage_events WHERE count < 0")
+    checks.append({"check": "negative_usage_count", "level": "error", "message": "Отрицательные счётчики использования", "count": n})
+
+    n = _one(conn, """
+        SELECT COUNT(*) FROM assignments x
+        JOIN accounts a ON a.id = x.account_id
+        JOIN users u ON u.id = a.user_id
+        WHERE u.status = 'terminated'
+    """)
+    checks.append({"check": "assignments_of_terminated_users", "level": "warning", "message": "Выдачи у уволенных сотрудников", "count": n})
+
+    n = len(conn.execute("PRAGMA foreign_key_check").fetchall())
+    checks.append({"check": "foreign_key_violations", "level": "error" if n else "info", "message": "Нарушения ссылочной целостности", "count": n})
 
     return checks

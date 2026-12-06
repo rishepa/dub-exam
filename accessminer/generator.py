@@ -698,6 +698,12 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
                 rng.choice(["2027-03-31", "2027-06-30", "2027-09-30", "2027-12-31"]),
             ])
 
+    # Сюжеты для гигиены исключений: два просроченных и одно без владельца.
+    if len(exceptions) >= 3:
+        exceptions[0][5] = "2026-09-30"
+        exceptions[1][5] = "2026-06-30"
+        exceptions[2][3] = None
+
     # --- SoD rules ----------------------------------------------------------
     sod_rules: list[list[Any]] = [
         [1, ent_id_by_code["SAP_VENDOR_CREATE"], ent_id_by_code["BANK_PAY_APPROVE"], "high"],

@@ -1,8 +1,9 @@
-"""CLI: одна команда запускает всю цепочку демо.
+"""CLI: демо, анализ готовых данных и GUI.
 
-  python -m accessminer demo   # generate -> ingest -> analyze -> report
-
-Без аргументов использует каталоги по умолчанию: data/, demo.db, reports/.
+  python -m accessminer demo      # generate -> ingest -> analyze -> report
+  python -m accessminer analyze   # ingest -> analyze -> report (готовые CSV)
+  python -m accessminer generate  # только синтетический датасет
+  python -m accessminer gui       # графический интерфейс
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import argparse
 import json
 import os
 import sys
+from typing import Any, Callable
 
 from . import analytics, miner, report, review
 from .db import connect
@@ -21,45 +23,141 @@ DEFAULT_SEED = 20261204
 DEFAULT_USERS = 2500
 
 
-def run_demo(data_dir: str, db_path: str, out_dir: str, seed: int, num_users: int) -> dict:
-    os.makedirs(data_dir, exist_ok=True)
-    os.makedirs(out_dir, exist_ok=True)
+def collect_analysis(
+    db_path: str,
+    *,
+    generation: dict[str, Any] | None = None,
+    data_dir: str | None = None,
+    cost_per_entitlement: float = 0.0,
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Собрать все разделы анализа из готовой SQLite-базы."""
+    notify = progress or (lambda _message: None)
 
-    gen = generate(data_dir, seed=seed, num_users=num_users)
-    ing = ingest(data_dir, db_path)
-
+    notify("Аналитика: неиспользуемые права, группы, SoD…")
     conn = connect(db_path)
     try:
         quality = quality_report(conn)
     finally:
         conn.close()
 
-    roles_model = miner.mine_roles(db_path)
-
-    analysis = {
+    analysis: dict[str, Any] = {
         "summary": analytics.summary_numbers(db_path),
         "dead_access": analytics.dead_access_rate(db_path),
         "usage_gap": analytics.usage_gap_report(db_path),
         "peers": analytics.peer_group_deviations(db_path),
         "sod": analytics.sod_violations(db_path),
         "quality": quality,
-        "roles_model": roles_model,
-        "campaign": review.build_campaign(db_path, roles_model),
-        "generation": gen,
-        "dataset_hash": dataset_hash(data_dir),
+        "account_hygiene": analytics.account_hygiene(db_path),
+        "exception_hygiene": analytics.exception_hygiene(db_path),
+        "legacy_roles": analytics.legacy_roles_report(db_path),
+        "risk_top": analytics.risk_ranking(db_path),
     }
+
+    notify("Поиск ролей (Apriori и MDL)…")
+    roles_model = miner.mine_roles(db_path)
+
+    notify("Кампания подтверждения доступов…")
+    analysis["roles_model"] = roles_model
+    analysis["campaign"] = review.build_campaign(db_path, roles_model)
+
+    if cost_per_entitlement > 0:
+        analysis["savings"] = analytics.savings_estimate(db_path, cost_per_entitlement)
+    if generation is not None:
+        analysis["generation"] = generation
+    if data_dir is not None:
+        analysis["dataset_hash"] = dataset_hash(data_dir)
+    return analysis
+
+
+def _write_report(analysis: dict[str, Any], out_dir: str, db_path: str) -> dict[str, Any]:
+    os.makedirs(out_dir, exist_ok=True)
     paths = report.write_report(out_dir, analysis, db_path)
     return {"analysis": analysis, "paths": paths}
 
 
+def run_demo(
+    data_dir: str,
+    db_path: str,
+    out_dir: str,
+    seed: int,
+    num_users: int,
+    *,
+    cost_per_entitlement: float = 0.0,
+) -> dict[str, Any]:
+    os.makedirs(data_dir, exist_ok=True)
+    gen = generate(data_dir, seed=seed, num_users=num_users)
+    ingest(data_dir, db_path)
+    analysis = collect_analysis(
+        db_path,
+        generation=gen,
+        data_dir=data_dir,
+        cost_per_entitlement=cost_per_entitlement,
+    )
+    return _write_report(analysis, out_dir, db_path)
+
+
+def run_analyze(
+    data_dir: str,
+    db_path: str,
+    out_dir: str,
+    *,
+    cost_per_entitlement: float = 0.0,
+) -> dict[str, Any]:
+    """Анализ уже готовых CSV: без генерации синтетики."""
+    ingest(data_dir, db_path)
+    analysis = collect_analysis(
+        db_path,
+        data_dir=data_dir,
+        cost_per_entitlement=cost_per_entitlement,
+    )
+    return _write_report(analysis, out_dir, db_path)
+
+
+def _json_view(analysis: dict[str, Any]) -> dict[str, Any]:
+    """Компактная машиночитаемая сводка (без тяжёлых списков)."""
+    roles = analysis.get("roles_model") or {}
+    campaign = analysis.get("campaign") or {}
+    view: dict[str, Any] = {
+        "summary": analysis.get("summary"),
+        "dead_access": analysis.get("dead_access"),
+        "roles_model": roles.get("metrics"),
+        "campaign": campaign.get("summary"),
+        "account_hygiene": analysis.get("account_hygiene"),
+        "exception_hygiene": analysis.get("exception_hygiene"),
+        "legacy_roles": analysis.get("legacy_roles"),
+    }
+    if analysis.get("savings"):
+        view["savings"] = analysis["savings"]
+    if analysis.get("dataset_hash"):
+        view["dataset_hash"] = analysis["dataset_hash"]
+    return view
+
+
+def _add_report_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--data-dir", default="data")
+    parser.add_argument("--db", default="demo.db")
+    parser.add_argument("--out-dir", default="reports")
+    parser.add_argument("--json", action="store_true", help="Печать сводки в JSON")
+    parser.add_argument(
+        "--cost-per-entitlement",
+        type=float,
+        default=0.0,
+        metavar="RUB",
+        help="Годовая стоимость одной выдачи для оценки потенциальной экономии",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="accessminer", description="AccessMiner: учёт прав доступа")
+    parser = argparse.ArgumentParser(
+        prog="accessminer", description="AccessMiner: учёт прав доступа"
+    )
     sub = parser.add_subparsers(dest="cmd")
 
-    p_demo = sub.add_parser("demo", help="Полный прогон: генерация, загрузка, аналитика, отчёт")
-    p_demo.add_argument("--data-dir", default="data")
-    p_demo.add_argument("--db", default="demo.db")
-    p_demo.add_argument("--out-dir", default="reports")
+    p_demo = sub.add_parser(
+        "demo", help="Полный прогон: генерация, загрузка, аналитика, отчёт"
+    )
+    _add_report_options(p_demo)
     p_demo.add_argument("--seed", type=int, default=DEFAULT_SEED)
     p_demo.add_argument("--users", type=int, default=DEFAULT_USERS)
 
@@ -68,9 +166,18 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--seed", type=int, default=DEFAULT_SEED)
     p_gen.add_argument("--users", type=int, default=DEFAULT_USERS)
 
+    p_an = sub.add_parser(
+        "analyze", help="Анализ готовых CSV (без генерации синтетики)"
+    )
+    _add_report_options(p_an)
+
     sub.add_parser("gui", help="Графический интерфейс (tkinter)")
 
     args = parser.parse_args(argv)
+
+    if args.cmd is None:
+        parser.print_help()
+        return 2
 
     if args.cmd == "generate":
         gen = generate(args.data_dir, seed=args.seed, num_users=args.users)
@@ -82,8 +189,34 @@ def main(argv: list[str] | None = None) -> int:
 
         return gui_main()
 
-    result = run_demo(args.data_dir, args.db, args.out_dir, DEFAULT_SEED, DEFAULT_USERS)
-    print(json.dumps({"summary": result["analysis"]["summary"], "paths": result["paths"]}, ensure_ascii=False, indent=2))
+    if args.cmd == "demo":
+        result = run_demo(
+            args.data_dir,
+            args.db,
+            args.out_dir,
+            args.seed,
+            args.users,
+            cost_per_entitlement=args.cost_per_entitlement,
+        )
+    else:
+        result = run_analyze(
+            args.data_dir,
+            args.db,
+            args.out_dir,
+            cost_per_entitlement=args.cost_per_entitlement,
+        )
+
+    analysis = result["analysis"]
+    if args.json:
+        print(json.dumps(_json_view(analysis), ensure_ascii=False, indent=2))
+    else:
+        print(
+            json.dumps(
+                {"summary": analysis.get("summary"), "paths": result["paths"]},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
     return 0
 
 

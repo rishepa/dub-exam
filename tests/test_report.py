@@ -1,0 +1,182 @@
+"""Тесты HTML/PDF-отчёта и вспомогательного форматирования."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+
+from accessminer import report
+
+
+def sample_analysis() -> dict:
+    return {
+        "summary": {
+            "num_employees": 10,
+            "num_systems": 2,
+            "num_roles": 5,
+            "num_entitlements": 4,
+            "num_assignments": 7,
+            "num_total_assignments": 7,
+            "num_dead_assignments": 3,
+            "dead_access_rate": 3 / 7,
+        },
+        "dead_access": {"total": 7, "dead": 3, "rate": 3 / 7},
+        "usage_gap": [
+            {
+                "entitlement": "Право <script>alert(1)</script>",
+                "system": "AD",
+                "account_login": "ivanov_1",
+                "user_name": "Иванов И.",
+                "department": "ИТ",
+                "criticality": "high",
+                "last_used_at": None,
+                "months_used": 0,
+                "status": "dead",
+            }
+        ],
+        "peers": [
+            {
+                "user_id": 1,
+                "user_name": "Иванов И.",
+                "department": "ИТ",
+                "title": "Инженер",
+                "rights": 10,
+                "group_median": 2,
+                "deviation": 8,
+                "z_score": 2.5,
+                "is_outlier": True,
+                "group_size": 5,
+            }
+        ],
+        "sod": [
+            {
+                "user_name": "Иванов И.",
+                "department": "ИТ",
+                "entitlement_a": "A",
+                "entitlement_b": "B",
+                "severity": "high",
+            }
+        ],
+        "quality": [
+            {
+                "check": "missing_user_attrs",
+                "level": "info",
+                "message": "Пользователи без отдела",
+                "count": 0,
+            }
+        ],
+        "account_hygiene": {
+            "accounts_total": 10,
+            "accounts_without_assignments": 1,
+            "dormant_accounts": 2,
+            "terminated_active_accounts": 1,
+        },
+        "exception_hygiene": {
+            "total": 3,
+            "expired": 1,
+            "without_owner": 1,
+            "on_unused": 2,
+        },
+        "legacy_roles": {
+            "total_roles": 5,
+            "assigned_roles": 2,
+            "unused_roles": 3,
+            "unused_share": 0.6,
+            "twin_roles": 2,
+        },
+        "risk_top": [
+            {
+                "user_name": "Иванов И.",
+                "entitlement": "Право A",
+                "system": "AD",
+                "score": 12,
+                "reasons": ["нет событий использования", "высокая критичность"],
+            }
+        ],
+        "roles_model": {
+            "metrics": {
+                "coverage": 0.75,
+                "excess": 0.1,
+                "role_count": 3,
+                "exception_count": 2,
+                "mdl_score": 20,
+                "dead_access_rate": 3 / 7,
+            }
+        },
+        "campaign": {
+            "period": "2026-Q4",
+            "summary": {
+                "to_revoke": 3,
+                "to_confirm": 2,
+                "sod_conflicts": 1,
+                "total_items": 6,
+            },
+            "confirm_top": [
+                {
+                    "user_name": "Иванов И.",
+                    "department": "ИТ",
+                    "entitlement": "Право A",
+                    "system": "AD",
+                    "owner": None,
+                    "expires_in_days": 90,
+                }
+            ],
+        },
+        "savings": {
+            "cost_per_entitlement": 1000.0,
+            "dead_assignments": 3,
+            "annual_savings": 3000.0,
+        },
+        "dataset_hash": "abc123",
+    }
+
+
+class ReportTest(unittest.TestCase):
+    def test_html_sections_and_escaping(self) -> None:
+        html = report.build_html_report(sample_analysis(), ":memory:")
+        for marker in (
+            "Раздел 1",
+            "Раздел 2",
+            "Раздел 3",
+            "Раздел 4",
+            "Раздел 5",
+            "Приложение",
+            "Z-оценка",
+            "Топ рисковых выдач",
+            "Потенциальная экономия",
+        ):
+            self.assertIn(marker, html)
+        self.assertNotIn("<script>alert", html)
+        self.assertIn("&lt;script&gt;", html)
+
+    def test_write_report_files_and_pdf_structure(self) -> None:
+        out_dir = tempfile.mkdtemp(prefix="accessminer_report_")
+        paths = report.write_report(out_dir, sample_analysis(), ":memory:")
+        self.assertTrue(os.path.exists(paths["html"]))
+        self.assertTrue(os.path.exists(paths["pdf"]))
+
+        with open(paths["pdf"], "rb") as fh:
+            data = fh.read()
+        self.assertTrue(data.startswith(b"%PDF-1.4"))
+        self.assertIn(b"%%EOF", data[-16:])
+
+        # startxref должен указывать ровно на таблицу xref.
+        index = data.rfind(b"startxref")
+        self.assertGreater(index, 0)
+        offset = int(data[index + len(b"startxref") :].split()[0])
+        self.assertEqual(data[offset : offset + 4], b"xref")
+
+    def test_formatting_helpers(self) -> None:
+        self.assertEqual(report._fmt_pct(0.401), "40,1%")
+        self.assertEqual(report._fmt_pct(40.1), "40,1%")
+        self.assertEqual(report._plural(21, "роль", "роли", "ролей"), "роль")
+        self.assertEqual(report._plural(12, "роль", "роли", "ролей"), "ролей")
+        self.assertEqual(report._fmt_date("2026-12-04"), "04.12.2026")
+        self.assertEqual(report._fmt_date(None), "никогда")
+        self.assertEqual(report._fmt_signed(3), "+3")
+        self.assertEqual(report._fmt_signed(-2.5), "-2,5")
+
+
+if __name__ == "__main__":
+    unittest.main()

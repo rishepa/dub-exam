@@ -151,8 +151,19 @@ def _parse_ttf(data: bytes) -> dict[str, Any]:
 
 
 def _find_font() -> str | None:
+    windir = os.environ.get("WINDIR", r"C:\Windows")
     candidates = [
         os.environ.get("ACCESSMINER_FONT"),
+        # Windows
+        os.path.join(windir, "Fonts", "segoeui.ttf"),
+        os.path.join(windir, "Fonts", "arial.ttf"),
+        os.path.join(windir, "Fonts", "calibri.ttf"),
+        os.path.join(windir, "Fonts", "tahoma.ttf"),
+        os.path.join(windir, "Fonts", "times.ttf"),
+        # macOS
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/Library/Fonts/Arial.ttf",
+        # Linux
         "/usr/share/fonts/TTF/OpenSans-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/Vera.ttf",
@@ -343,7 +354,11 @@ def _make_font_objects(font: _Font, font_path: str, start_id: int) -> tuple[dict
 def render_pdf(blocks: list[dict[str, Any]], path: str) -> str:
     """Собрать PDF из блоков и записать в `path`. Вернуть `path`."""
     font_path = _find_font()
-    font = _Font(_parse_ttf(open(font_path, "rb").read()) if font_path else None)
+    font_ttf = None
+    if font_path:
+        with open(font_path, "rb") as fh:
+            font_ttf = _parse_ttf(fh.read())
+    font = _Font(font_ttf)
 
     streams = _layout(blocks, font)
     n_pages = len(streams)
@@ -361,7 +376,12 @@ def render_pdf(blocks: list[dict[str, Any]], path: str) -> str:
         font_objs, type0_id = _make_font_objects(font, font_path, start_id=font_start - 1)
         resources = f"<< /Font << /F1 {type0_id} 0 R >> >>"
     else:
-        resources = "<< >>"
+        # Без TTF-шрифта PDF остаётся валидным: используем стандартный Helvetica.
+        # Кириллица при этом не отобразится — нужен ACCESSMINER_FONT.
+        font_objs = {
+            font_start: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>"
+        }
+        resources = f"<< /Font << /F1 {font_start} 0 R >> >>"
 
     objects: list[tuple[int, bytes]] = []
     objects.append((1, b"<</Type/Catalog/Pages 2 0 R>>"))
