@@ -245,7 +245,20 @@ def _add_mining_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _safe_console() -> None:
+    """Не падать, если консоль не умеет кодировать русский текст (cp1252 и т.п.)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _safe_console()
     parser = argparse.ArgumentParser(
         prog="accessminer", description="AccessMiner: учёт прав доступа"
     )

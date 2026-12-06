@@ -29,6 +29,17 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("usage:", output)
 
+    def test_help_survives_non_utf8_console(self) -> None:
+        # Windows-консоль с cp1252 не должна ронять вывод русской справки.
+        buffer = io.BytesIO()
+        stream = io.TextIOWrapper(buffer, encoding="cp1252")
+        with contextlib.redirect_stdout(stream):
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main(["--help"])
+        stream.flush()
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertIn(b"usage", buffer.getvalue())
+
     def test_generate_respects_users(self) -> None:
         data_dir = os.path.join(self.tmp, "data")
         code, output, _ = self.run_cli(
