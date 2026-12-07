@@ -10,13 +10,24 @@ Identity-H и рисует текст. Если шрифт не найден —
   {"type": "paragraph", "text": str}
   {"type": "table", "headers": [str], "rows": [[str, ...]], "widths": [float]}
   {"type": "spacer", "height": float}
+  {"type": "kpi", "tiles": [{"label", "value", "note", "color"}]}
+  {"type": "chart_bars", "items": [{"label", "value", "text", "color"}],
+   "caption": str, "max": float}
+  {"type": "chart_area", "values": [float], "labels": [str], "caption": str,
+   "color": str, "height": float}
+  {"type": "chart_donut", "segments": [{"label", "value", "color"}],
+   "caption": str, "center_value": str, "center_label": str}
+  {"type": "chart_stack", "segments": [...], "caption": str}
 """
 
 from __future__ import annotations
 
+import math
 import os
 import struct
 from typing import Any
+
+from .charts import nice_max
 
 PAGE_W = 595.276  # A4 в пунктах
 PAGE_H = 841.89
@@ -26,6 +37,17 @@ _BODY = 9.5
 _HEADING = 13.0
 _TITLE = 18.0
 _LEADING = 1.35
+
+# Палитра графиков (совпадает с HTML-отчётом и иконкой).
+INK = "#1d2939"
+MUTED = "#667085"
+GRID = "#e4e7ec"
+TRACK = "#eef1f5"
+ACCENT = "#b42318"
+AMBER = "#b54708"
+GREEN = "#027a48"
+SKY = "#175cd3"
+VIOLET = "#6941c6"
 
 
 # --- разбор TrueType (только нужные таблицы) ---------------------------------
@@ -232,6 +254,382 @@ def _wrap(text: str, font: _Font, size: float, max_w: float) -> list[str]:
     return lines
 
 
+# --- графика: примитивы -------------------------------------------------------
+
+def _rgb(color: str) -> tuple[float, float, float]:
+    text = str(color or "").strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(ch * 2 for ch in text)
+    if len(text) != 6:
+        return (0.0, 0.0, 0.0)
+    try:
+        return (
+            int(text[0:2], 16) / 255.0,
+            int(text[2:4], 16) / 255.0,
+            int(text[4:6], 16) / 255.0,
+        )
+    except ValueError:
+        return (0.0, 0.0, 0.0)
+
+
+def _fill(color: str) -> str:
+    r, g, b = _rgb(color)
+    return f"{r:.3f} {g:.3f} {b:.3f} rg"
+
+
+def _stroke(color: str) -> str:
+    r, g, b = _rgb(color)
+    return f"{r:.3f} {g:.3f} {b:.3f} RG"
+
+
+def _tint(color: str, amount: float = 0.86) -> str:
+    """Смешать цвет с белым: светлая заливка площади под графиком."""
+    r, g, b = _rgb(color)
+    mixed = [round(255.0 * ((1.0 - amount) * c + amount)) for c in (r, g, b)]
+    return "#{:02x}{:02x}{:02x}".format(*(max(0, min(255, int(v))) for v in mixed))
+
+
+def _fmt_int(value: Any) -> str:
+    try:
+        return f"{int(round(float(value))):,}".replace(",", " ")
+    except (TypeError, ValueError):
+        return "0"
+
+
+def _txt(
+    font: _Font, x: float, y: float, text: str, size: float, color: str, align: str = "left"
+) -> str:
+    width = font.text_width(text, size)
+    if align == "right":
+        x -= width
+    elif align == "center":
+        x -= width / 2.0
+    return (
+        f"BT /F1 {size} Tf {_fill(color)} {x:.2f} {y:.2f} Td "
+        f"<{font.encode(text)}> Tj ET"
+    )
+
+
+def _fit(font: _Font, text: str, size: float, max_w: float) -> str:
+    """Обрезать строку с многоточием, чтобы она влезла в ширину."""
+    if font.text_width(text, size) <= max_w:
+        return text
+    cut = text
+    while cut and font.text_width(cut + "…", size) > max_w:
+        cut = cut[:-1]
+    return (cut.rstrip() + "…") if cut else ""
+
+
+def _pt(cx: float, cy: float, r: float, degrees: float) -> tuple[float, float]:
+    angle = math.radians(degrees)
+    return cx + r * math.cos(angle), cy + r * math.sin(angle)
+
+
+def _arc(
+    cx: float, cy: float, r: float, a_start: float, a_end: float, clockwise: bool
+) -> list[str]:
+    """Дуга окружности кривыми Безье (по 90°), координаты — в точках PDF."""
+    total = a_start - a_end if clockwise else a_end - a_start
+    steps = max(1, int(math.ceil(abs(total) / 90.0)))
+    step = total / steps
+    ops: list[str] = []
+    angle = a_start
+    x, y = _pt(cx, cy, r, angle)
+    ops.append(f"{x:.2f} {y:.2f} m")
+    for _ in range(steps):
+        nxt = angle - step if clockwise else angle + step
+        alpha = 4.0 / 3.0 * math.tan(abs(math.radians(step)) / 4.0)
+        x0, y0 = _pt(cx, cy, r, angle)
+        x3, y3 = _pt(cx, cy, r, nxt)
+        sign = 1.0 if clockwise else -1.0
+        t0 = (sign * math.sin(math.radians(angle)), -sign * math.cos(math.radians(angle)))
+        t1 = (sign * math.sin(math.radians(nxt)), -sign * math.cos(math.radians(nxt)))
+        x1 = x0 + alpha * r * t0[0]
+        y1 = y0 + alpha * r * t0[1]
+        x2 = x3 - alpha * r * t1[0]
+        y2 = y3 - alpha * r * t1[1]
+        ops.append(f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} {x3:.2f} {y3:.2f} c")
+        angle = nxt
+    return ops
+
+
+def _circle_ops(cx: float, cy: float, r: float) -> str:
+    ops = _arc(cx, cy, r, 90.0, -270.0, True)
+    return " ".join(ops) + " h"
+
+
+def _donut_segment(
+    cx: float, cy: float, r_in: float, r_out: float, a_start: float, a_end: float
+) -> str:
+    parts = _arc(cx, cy, r_out, a_start, a_end, True)
+    x_in, y_in = _pt(cx, cy, r_in, a_end)
+    parts.append(f"{x_in:.2f} {y_in:.2f} l")
+    inner = _arc(cx, cy, r_in, a_end, a_start, False)
+    parts.append(inner[0][:-1] + "l")
+    parts.extend(inner[1:])
+    parts.append("h")
+    return " ".join(parts)
+
+
+# --- графика: блоки -----------------------------------------------------------
+
+def _chart_kpi(font: _Font, block: dict[str, Any], width: float) -> tuple[list[str], float]:
+    tiles = [tile for tile in block.get("tiles", []) if isinstance(tile, dict)]
+    if not tiles:
+        return [], 0.0
+    per_row = 3
+    gap = 7.0
+    tile_w = (width - gap * (per_row - 1)) / per_row
+    tile_h = 46.0
+    rows = (len(tiles) + per_row - 1) // per_row
+    total_h = rows * tile_h + (rows - 1) * 6.0
+    ops: list[str] = []
+    for index, tile in enumerate(tiles):
+        col = index % per_row
+        row = index // per_row
+        x = col * (tile_w + gap)
+        y = total_h - (row + 1) * tile_h - row * 6.0
+        ops.append(f"{_fill('#f9fafb')} {x:.2f} {y:.2f} {tile_w:.2f} {tile_h:.2f} re f")
+        ops.append(
+            f"{_fill(str(tile.get('color') or ACCENT))} {x:.2f} {y:.2f} 2.4 {tile_h:.2f} re f"
+        )
+        label = str(tile.get("label", "")).upper()
+        ops.append(_txt(font, x + 8, y + tile_h - 12, _fit(font, label, 6.2, tile_w - 14), 6.2, MUTED))
+        ops.append(
+            _txt(font, x + 8, y + tile_h - 27, _fit(font, str(tile.get("value", "")), 13, tile_w - 14), 13, INK)
+        )
+        note = str(tile.get("note", ""))
+        if note:
+            ops.append(_txt(font, x + 8, y + 8, _fit(font, note, 6.0, tile_w - 14), 6.0, MUTED))
+    return ops, total_h
+
+
+def _chart_bars(font: _Font, block: dict[str, Any], width: float) -> tuple[list[str], float]:
+    items = [item for item in block.get("items", []) if isinstance(item, dict)]
+    if not items:
+        return [], 0.0
+    label_w = float(block.get("label_width", 150.0))
+    value_w = 78.0
+    row_h = 14.0
+    track_x = label_w + 6.0
+    track_w = max(width - label_w - value_w - 10.0, 30.0)
+    values = []
+    for item in items:
+        try:
+            values.append(max(0.0, float(item.get("value") or 0.0)))
+        except (TypeError, ValueError):
+            values.append(0.0)
+    limit = float(block.get("max") or max(values + [1.0])) or 1.0
+    caption = str(block.get("caption", ""))
+    total_h = row_h * len(items) + (12.0 if caption else 4.0)
+
+    ops: list[str] = []
+    y = total_h - row_h
+    for item, value in zip(items, values, strict=True):
+        label = _fit(font, str(item.get("label", "")), 7.6, label_w - 4)
+        ops.append(_txt(font, 0.0, y + 2, label, 7.6, INK))
+        ops.append(f"{_fill(TRACK)} {track_x:.2f} {y:.2f} {track_w:.2f} 5.5 re f")
+        bar_w = track_w * min(1.0, value / limit)
+        if bar_w > 0.2:
+            color = str(item.get("color") or block.get("color") or ACCENT)
+            ops.append(f"{_fill(color)} {track_x:.2f} {y:.2f} {bar_w:.2f} 5.5 re f")
+        text = str(item.get("text") or _fmt_int(value))
+        ops.append(_txt(font, width, y + 2, _fit(font, text, 7.0, value_w), 7.0, MUTED, "right"))
+        y -= row_h
+    if caption:
+        ops.append(_txt(font, 0.0, 0.0, _fit(font, caption, 6.6, width), 6.6, MUTED))
+    return ops, total_h
+
+
+def _chart_area(font: _Font, block: dict[str, Any], width: float) -> tuple[list[str], float]:
+    values: list[float] = []
+    for value in block.get("values", []) or []:
+        try:
+            values.append(max(0.0, float(value)))
+        except (TypeError, ValueError):
+            values.append(0.0)
+    if not values:
+        return [], 0.0
+    labels = [str(label) for label in block.get("labels", [])] or [
+        str(i + 1) for i in range(len(values))
+    ]
+    caption = str(block.get("caption", ""))
+    color = str(block.get("color") or SKY)
+    chart_h = float(block.get("height", 120.0))
+    total_h = chart_h + (14.0 if caption else 4.0)
+
+    left, right = 34.0, width - 4.0
+    bottom = (12.0 if caption else 0.0) + 10.0
+    top = total_h - 6.0
+    plot_w = right - left
+    plot_h = top - bottom
+    peak = nice_max(max(values + [0.0]))
+    ops: list[str] = []
+
+    for step in range(5):
+        value = peak * step / 4.0
+        y = bottom + plot_h * step / 4.0
+        ops.append(f"{_stroke(GRID)} 0.5 w 0 {y:.2f} m {width:.2f} {y:.2f} l S")
+        ops.append(_txt(font, left - 4, y - 2, _fmt_int(value), 6.2, MUTED, "right"))
+
+    def px(index: int) -> float:
+        return left + plot_w * (index / max(len(values) - 1, 1))
+
+    def py(value: float) -> float:
+        return bottom + plot_h * (value / peak)
+
+    coords = [(px(i), py(v)) for i, v in enumerate(values)]
+    area = (
+        f"{left:.2f} {bottom:.2f} m "
+        + " ".join(f"{x:.2f} {y:.2f} l" for x, y in coords)
+        + f" {right:.2f} {bottom:.2f} l h f"
+    )
+    ops.append(f"{_fill(_tint(color))} {area}")
+    line = f"{_stroke(color)} 1.5 w {coords[0][0]:.2f} {coords[0][1]:.2f} m " + " ".join(
+        f"{x:.2f} {y:.2f} l" for x, y in coords[1:]
+    ) + " S"
+    ops.append(line)
+    for x, y in coords:
+        ops.append(f"{_fill('#ffffff')} {_circle_ops(x, y, 2.0)} f")
+        ops.append(f"{_stroke(color)} 1.0 w {_circle_ops(x, y, 2.0)} S")
+
+    step = max(1, len(values) // 6)
+    for index in range(0, len(values), step):
+        ops.append(
+            _txt(font, px(index), bottom - 8, labels[index] if index < len(labels) else "", 6.0, MUTED, "center")
+        )
+    if caption:
+        ops.append(_txt(font, 0.0, 0.0, _fit(font, caption, 6.6, width), 6.6, MUTED))
+    return ops, total_h
+
+
+def _chart_donut(font: _Font, block: dict[str, Any], width: float) -> tuple[list[str], float]:
+    segments: list[dict[str, Any]] = []
+    for item in block.get("segments", []) or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            value = max(0.0, float(item.get("value") or 0.0))
+        except (TypeError, ValueError):
+            value = 0.0
+        if value > 0:
+            segments.append({**item, "value": value})
+    total = sum(item["value"] for item in segments)
+    if not segments or total <= 0:
+        return [], 0.0
+
+    caption = str(block.get("caption", ""))
+    size = 92.0
+    total_h = size + (14.0 if caption else 4.0)
+    cx = size / 2.0
+    cy = (total_h if not caption else total_h - 4.0) - size / 2.0
+    r_out = size / 2.0 - 1.0
+    r_in = r_out * 0.62
+
+    ops: list[str] = []
+    angle = 90.0
+    for item in segments:
+        sweep = 360.0 * item["value"] / total
+        end = angle - sweep
+        path = _donut_segment(cx, cy, r_in, r_out, angle, end)
+        ops.append(f"{_fill(str(item.get('color') or ACCENT))} {path} f")
+        ops.append(f"{_stroke('#ffffff')} 1.2 w {path} S")
+        angle = end
+
+    center_value = str(block.get("center_value", ""))
+    center_label = str(block.get("center_label", ""))
+    if center_value:
+        ops.append(_txt(font, cx, cy - 1, center_value, 11.5, INK, "center"))
+    if center_label:
+        ops.append(_txt(font, cx, cy - 12, _fit(font, center_label, 5.6, r_in * 1.7), 5.6, MUTED, "center"))
+
+    legend_x = size + 16.0
+    legend_w = width - legend_x
+    legend_y = (total_h if not caption else total_h - 4.0) - 8.0
+    for item in segments:
+        share = item["value"] / total * 100.0
+        ops.append(
+            f"{_fill(str(item.get('color') or ACCENT))} {legend_x:.2f} {legend_y - 1:.2f} 6 6 re f"
+        )
+        label = _fit(font, str(item.get("label", "")), 7.4, legend_w - 12)
+        ops.append(_txt(font, legend_x + 10, legend_y, label, 7.4, INK))
+        value_text = f"{_fmt_int(item['value'])} · {share:.1f}%".replace(".", ",")
+        ops.append(_txt(font, legend_x + 10, legend_y - 8, value_text, 6.4, MUTED))
+        legend_y -= 18.0
+    if caption:
+        ops.append(_txt(font, 0.0, 0.0, _fit(font, caption, 6.6, width), 6.6, MUTED))
+    return ops, total_h
+
+
+def _chart_stack(font: _Font, block: dict[str, Any], width: float) -> tuple[list[str], float]:
+    segments: list[dict[str, Any]] = []
+    for item in block.get("segments", []) or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            value = max(0.0, float(item.get("value") or 0.0))
+        except (TypeError, ValueError):
+            value = 0.0
+        if value > 0:
+            segments.append({**item, "value": value})
+    total = sum(item["value"] for item in segments)
+    if not segments or total <= 0:
+        return [], 0.0
+    caption = str(block.get("caption", ""))
+    caption_h = 12.0 if caption else 4.0
+    bar_h = 16.0
+
+    entries: list[tuple[str, str, float]] = []
+    for item in segments:
+        share = item["value"] / total * 100.0
+        label = f"{item.get('label', '')} {_fmt_int(item['value'])} ({share:.0f}%)"
+        label = _fit(font, label, 6.4, width - 10)
+        entries.append((label, str(item.get("color") or ACCENT), font.text_width(label, 6.4) + 20.0))
+
+    rows = 1
+    cursor = 0.0
+    for _, _, entry_w in entries:
+        if cursor + entry_w > width and cursor > 0:
+            rows += 1
+            cursor = 0.0
+        cursor += entry_w
+    legend_h = rows * 10.0
+    total_h = bar_h + 8.0 + legend_h + caption_h
+
+    ops: list[str] = []
+    top = total_h - caption_h
+    x = 0.0
+    for item in segments:
+        seg_w = width * item["value"] / total
+        ops.append(
+            f"{_fill(str(item.get('color') or ACCENT))} {x:.2f} {top - bar_h:.2f} "
+            f"{max(seg_w - 1.2, 0.6):.2f} {bar_h:.2f} re f"
+        )
+        x += seg_w
+
+    legend_y = top - bar_h - 10.0
+    cursor = 0.0
+    for label, color, entry_w in entries:
+        if cursor + entry_w > width and cursor > 0:
+            cursor = 0.0
+            legend_y -= 10.0
+        ops.append(f"{_fill(color)} {cursor:.2f} {legend_y - 0.5:.2f} 5.5 5.5 re f")
+        ops.append(_txt(font, cursor + 8, legend_y, label, 6.4, MUTED))
+        cursor += entry_w
+    if caption:
+        ops.append(_txt(font, 0.0, 0.0, _fit(font, caption, 6.6, width), 6.6, MUTED))
+    return ops, total_h
+
+
+_CHART_BUILDERS = {
+    "kpi": _chart_kpi,
+    "chart_bars": _chart_bars,
+    "chart_area": _chart_area,
+    "chart_donut": _chart_donut,
+    "chart_stack": _chart_stack,
+}
+
+
 def _layout(
     blocks: list[dict], font: _Font
 ) -> tuple[list[bytes], list[tuple[str, int]]]:
@@ -249,8 +647,28 @@ def _layout(
     def emit(op: str) -> None:
         pages[-1].append(op)
 
+    def draw_row(cells: list[str], widths: list[float]) -> None:
+        lines = [
+            _wrap(c, font, _BODY, max(widths[i] - 4, 1.0))
+            for i, c in enumerate(cells)
+        ]
+        height = max(len(ls) for ls in lines)
+        for ln in range(height):
+            newline(_BODY * _LEADING)
+            x = MARGIN
+            for i, ls in enumerate(lines):
+                cell = ls[ln] if ln < len(ls) else ""
+                emit(f"BT /F1 {_BODY} Tf {x + 2} {y} Td <{font.encode(cell)}> Tj ET")
+                x += widths[i]
+        emit(f"{MARGIN} {y - 2} m {MARGIN + sum(widths)} {y - 2} l S")
+
     for block in blocks:
         btype = block.get("type")
+        need = float(block.get("need") or 0.0)
+        if need and y - need < MARGIN:
+            # Не начинать раздел заголовком, под которым всё равно нет места.
+            pages.append([])
+            y = PAGE_H - MARGIN
         if btype == "title":
             text = str(block.get("text", ""))
             newline(_TITLE * _LEADING)
@@ -300,6 +718,20 @@ def _layout(
                     f"<{font.encode(text)}> Tj ET"
                 )
                 newline(8)
+        elif btype in _CHART_BUILDERS:
+            ops, height = _CHART_BUILDERS[btype](font, block, PAGE_W - 2 * MARGIN)
+            if not ops or height <= 0:
+                continue
+            # Блок рисуется в локальных координатах: (0,0) — левый нижний угол.
+            y -= height + 4
+            if y < MARGIN:
+                pages.append([])
+                y = PAGE_H - MARGIN - height - 4
+            emit(f"q 1 0 0 1 {MARGIN} {y:.2f} cm")
+            for op in ops:
+                emit(op)
+            emit("Q")
+            y -= 10
         elif btype == "paragraph":
             text = str(block.get("text", ""))
             for line in _wrap(text, font, _BODY, PAGE_W - 2 * MARGIN):
@@ -328,25 +760,10 @@ def _layout(
                 else:
                     widths = [(PAGE_W - 2 * MARGIN) * w / total for w in widths]
 
-            def draw_row(cells: list[str], widths: list[float] = widths) -> None:
-                lines = [
-                    _wrap(c, font, _BODY, max(widths[i] - 4, 1.0))
-                    for i, c in enumerate(cells)
-                ]
-                h = max(len(ls) for ls in lines)
-                for ln in range(h):
-                    newline(_BODY * _LEADING)
-                    x = MARGIN
-                    for i, ls in enumerate(lines):
-                        cell = ls[ln] if ln < len(ls) else ""
-                        emit(f"BT /F1 {_BODY} Tf {x + 2} {y} Td <{font.encode(cell)}> Tj ET")
-                        x += widths[i]
-                emit(f"{MARGIN} {y - 2} m {MARGIN + sum(widths)} {y - 2} l S")
-
             if any(headers):
-                draw_row(headers)
+                draw_row(headers, widths)
             for row in rows:
-                draw_row(row)
+                draw_row(row, widths)
             newline(6)
 
     total_pages = len(pages)

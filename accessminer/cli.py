@@ -55,6 +55,7 @@ def collect_analysis(
         "dead_access": analytics.dead_access_rate(db_path),
         "usage_gap": analytics.usage_gap_report(db_path),
         "usage_trends": analytics.usage_trends(db_path),
+        "monthly_activity": analytics.monthly_activity(db_path),
         "dead_by_department": analytics.dead_access_by_department(db_path),
         "peers": analytics.peer_group_deviations(db_path),
         "sod": analytics.sod_violations(db_path),

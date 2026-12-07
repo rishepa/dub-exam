@@ -18,7 +18,8 @@ import html
 import os
 from typing import Any
 
-from . import pdf
+from . import charts, pdf
+from . import icon as app_icon
 
 # --- форматирование -----------------------------------------------------------
 
@@ -102,6 +103,17 @@ def _fmt_pct(value: Any) -> str:
     if abs(number) <= 1.0:
         number *= 100.0
     return f"{number:.1f}".replace(".", ",") + "%"
+
+
+def _num(value: Any, digits: int = 1) -> float:
+    """Безопасное число для графиков: нечисла и бесконечности превращаются в 0."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if number != number or number in (float("inf"), float("-inf")):
+        return 0.0
+    return round(number, digits)
 
 
 def _fmt_date(value: Any) -> str:
@@ -576,22 +588,243 @@ def _bar_items(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
-def _bars_html(items: list[dict[str, Any]]) -> str:
+def _bars_html(items: list[dict[str, Any]], caption: str = "Доля неиспользуемых выдач по отделам") -> str:
+    """Полоски по отделам: оставлено для совместимости, рисует charts.bars."""
     if not items:
         return ""
-    rows = []
-    for item in items:
-        width = max(0.0, min(100.0, float(item.get("value") or 0.0)))
-        rows.append(
-            '<div class="bar-row">'
-            f"<span>{html.escape(str(item.get('label')))}</span>"
-            '<span class="bar-track">'
-            f'<span class="bar-fill" style="width:{width:.1f}%"></span>'
-            "</span>"
-            f"<span class=\"bar-value\">{html.escape(str(item.get('text')))}</span>"
-            "</div>"
+    return charts.bars(items, caption=caption, max_value=100.0)
+
+
+def _monthly_items(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        item
+        for item in _as_list(analysis.get("monthly_activity"))
+        if isinstance(item, dict)
+    ]
+
+
+def _monthly_chart(analysis: dict[str, Any]) -> str:
+    items = _monthly_items(analysis)
+    if len(items) < 2:
+        return ""
+    return charts.area_series(
+        [item.get("events") for item in items],
+        [item.get("month") for item in items],
+        caption="События использования по месяцам",
+        unit="событий",
+    )
+
+
+def _status_segments(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    counts = _as_dict(_as_dict(analysis.get("usage_trends")).get("counts"))
+    return [
+        {"label": "Активные", "value": counts.get("active"), "color": charts.GREEN},
+        {"label": "Снижающиеся", "value": counts.get("declining"), "color": charts.SKY},
+        {"label": "Затухающие", "value": counts.get("fading"), "color": charts.AMBER},
+        {"label": "Спящие", "value": counts.get("dormant"), "color": charts.VIOLET},
+        {"label": "Без событий", "value": counts.get("dead"), "color": charts.ACCENT},
+    ]
+
+
+def _status_chart(analysis: dict[str, Any]) -> str:
+    return charts.stacked(
+        _status_segments(analysis),
+        caption="Статусы выдач по динамике использования",
+        unit=" выдач",
+    )
+
+
+def _coverage_data(
+    analysis: dict[str, Any],
+) -> tuple[list[dict[str, Any]], str, str] | None:
+    metrics = _as_dict(_as_dict(analysis.get("roles_model")).get("metrics"))
+    total = metrics.get("total_pairs")
+    covered = metrics.get("covered_pairs")
+    if not total or covered is None:
+        return None
+    total_int = max(int(total), 1)
+    covered_int = max(0, min(int(covered), total_int))
+    coverage = float(covered_int) / total_int
+    segments = [
+        {"label": "Покрыто моделью ролей", "value": covered_int, "color": charts.SKY},
+        {
+            "label": "Вне ролей (исключения)",
+            "value": total_int - covered_int,
+            "color": charts.AMBER,
+        },
+    ]
+    return segments, _fmt_pct(coverage), "покрытие"
+
+
+def _coverage_chart(analysis: dict[str, Any]) -> str:
+    data = _coverage_data(analysis)
+    if data is None:
+        return ""
+    segments, center_value, center_label = data
+    return charts.donut(
+        segments,
+        caption="Покрытие фактического доступа моделью ролей",
+        center_value=center_value,
+        center_label=center_label,
+    )
+
+
+def _campaign_data(
+    analysis: dict[str, Any],
+) -> tuple[list[dict[str, Any]], str] | None:
+    camp = _as_dict(_as_dict(analysis.get("campaign")).get("summary"))
+    if not camp:
+        return None
+    segments = [
+        {"label": "Отозвать", "value": camp.get("to_revoke"), "color": charts.ACCENT},
+        {
+            "label": "Подтвердить у владельца",
+            "value": camp.get("to_confirm"),
+            "color": charts.AMBER,
+        },
+        {
+            "label": "SoD-конфликты",
+            "value": camp.get("sod_conflicts"),
+            "color": charts.VIOLET,
+        },
+    ]
+    return segments, _fmt_int(camp.get("total_items"))
+
+
+def _campaign_chart(analysis: dict[str, Any]) -> str:
+    data = _campaign_data(analysis)
+    if data is None:
+        return ""
+    segments, center_value = data
+    return charts.donut(
+        segments,
+        caption="Решения кампании подтверждения",
+        center_value=center_value,
+        center_label="решений",
+    )
+
+
+def _risk_items(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    colors = {"high": charts.ACCENT, "medium": charts.AMBER, "low": charts.MUTED}
+    for item in _as_list(analysis.get("risk_top"))[:8]:
+        if not isinstance(item, dict):
+            continue
+        label = f"{_text(item.get('entitlement'))} · {_text(item.get('user_name'))}"
+        if len(label) > 34:
+            label = label[:33] + "…"
+        criticality = str(item.get("criticality") or "").lower()
+        items.append(
+            {
+                "label": label,
+                "value": item.get("score"),
+                "color": colors.get(criticality, charts.ACCENT),
+                "text": f"{_fmt_int(item.get('score'))} б.",
+            }
         )
-    return '<div class="bars">' + "".join(rows) + "</div>"
+    return items
+
+
+def _risk_chart(analysis: dict[str, Any]) -> str:
+    items = _risk_items(analysis)
+    if not items:
+        return ""
+    peak = max(_num(item.get("value")) for item in items)
+    return charts.bars(
+        items,
+        caption="Риск-оценка выдач (красный — высокая критичность)",
+        max_value=max(peak, 1.0),
+        value_suffix="",
+        label_width=250,
+    )
+
+
+def _kpi_tiles(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    summary = _as_dict(analysis.get("summary"))
+    dead = _as_dict(analysis.get("dead_access"))
+    metrics = _as_dict(_as_dict(analysis.get("roles_model")).get("metrics"))
+    campaign = _as_dict(_as_dict(analysis.get("campaign")).get("summary"))
+    sod = _as_list(analysis.get("sod"))
+    savings = _as_dict(analysis.get("savings"))
+    monthly = _monthly_items(analysis)
+
+    rate = dead.get("rate")
+    if rate is None:
+        rate = summary.get("dead_access_rate")
+
+    tiles: list[dict[str, Any]] = []
+    if rate is not None:
+        dead_count = dead.get("dead", summary.get("num_dead_assignments"))
+        total = dead.get("total", summary.get("num_total_assignments"))
+        tiles.append(
+            {
+                "label": "Неиспользуемые выдачи",
+                "value": _fmt_pct(rate),
+                "color": charts.ACCENT,
+                "note": f"{_fmt_int(dead_count)} из {_fmt_int(total)} выдач без применения",
+            }
+        )
+    if metrics:
+        tiles.append(
+            {
+                "label": "Модель ролей",
+                "value": _fmt_pct(metrics.get("coverage")),
+                "color": charts.SKY,
+                "note": f"{_fmt_int(metrics.get('role_count'))} ролей, "
+                f"{_fmt_int(metrics.get('exception_count'))} исключений",
+            }
+        )
+    if sod:
+        critical = sum(
+            1
+            for item in sod
+            if isinstance(item, dict)
+            and str(item.get("severity", "")).lower() == "high"
+        )
+        tiles.append(
+            {
+                "label": "SoD-конфликты",
+                "value": _fmt_int(len(sod)),
+                "color": charts.VIOLET,
+                "note": f"из них критичных: {_fmt_int(critical)}",
+            }
+        )
+    if campaign:
+        tiles.append(
+            {
+                "label": "Кампания подтверждения",
+                "value": _fmt_int(campaign.get("total_items")),
+                "color": charts.AMBER,
+                "note": f"отозвать {_fmt_int(campaign.get('to_revoke'))}, "
+                f"подтвердить {_fmt_int(campaign.get('to_confirm'))}",
+            }
+        )
+    if monthly:
+        events = [item.get("events") for item in monthly]
+        total_events = sum(_num(value) for value in events)
+        tiles.append(
+            {
+                "label": "Активность за период",
+                "value": _fmt_int(total_events),
+                "color": charts.GREEN,
+                "note": "событий использования, динамика по месяцам",
+                "spark": charts.sparkline(events, color=charts.GREEN),
+            }
+        )
+    if savings:
+        tiles.append(
+            {
+                "label": "Потенциальная экономия",
+                "value": f"{_fmt_int(savings.get('annual_savings'))} ₽",
+                "color": charts.GREEN,
+                "note": "в год, если отозвать неиспользуемые выдачи",
+            }
+        )
+    return tiles
+
+
+def _kpi_html(analysis: dict[str, Any]) -> str:
+    return charts.kpi_tiles(_kpi_tiles(analysis))
 
 
 def _campaign_parts(analysis: dict[str, Any]) -> tuple[str, str] | None:
@@ -852,6 +1085,69 @@ code {
 }
 .bar-fill { display: block; height: 100%; background: var(--accent); }
 .bar-value { color: var(--muted); text-align: right; white-space: nowrap; }
+
+/* --- карточки KPI и графики --- */
+.masthead { display: flex; gap: 16px; align-items: center; }
+.brand {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 56px;
+  border-radius: 13px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.16), 0 6px 16px rgba(16, 24, 40, 0.12);
+}
+.kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(184px, 1fr));
+  gap: 14px;
+  margin: 2px 0 22px;
+}
+.kpi {
+  padding: 14px 16px 13px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--kpi-accent, var(--accent));
+  border-radius: 10px;
+}
+.kpi-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.kpi-value {
+  margin-top: 4px;
+  color: var(--ink);
+  font-size: 27px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+.kpi-note { margin-top: 3px; color: var(--muted); font-size: 12.5px; }
+.kpi-spark svg.spark { display: block; width: 100%; height: 32px; margin-top: 4px; }
+figure.chart { margin: 18px 0 22px; padding: 0; }
+figure.chart svg { display: block; width: 100%; height: auto; }
+figure.chart figcaption { margin-top: 8px; color: var(--muted); font-size: 12.5px; }
+figure.chart-wide svg { max-height: 120px; }
+ul.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 12px 0 0;
+  padding: 0;
+  font-size: 13px;
+  list-style: none;
+}
+ul.legend li { display: flex; align-items: center; gap: 7px; }
+.legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.legend-value { color: var(--muted); }
+.chart-pair {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 24px;
+  align-items: center;
+}
+.chart-pair figure.chart { margin: 8px 0; }
 @media (max-width: 640px) {
   .report { padding: 20px 14px 40px; }
   section.act { padding: 20px 18px 22px; }
@@ -872,6 +1168,11 @@ code {
   }
   section.act h2 { font-size: 16pt; }
   .hero-value { font-size: 44pt; }
+  .kpi-row { grid-template-columns: repeat(3, 1fr); gap: 8pt; }
+  .kpi { padding: 8pt 10pt; }
+  .kpi-value { font-size: 15pt; }
+  figure.chart { break-inside: avoid; }
+  ul.legend { font-size: 8.5pt; }
   .table-wrap { overflow: visible; }
   table.data { font-size: 8.5pt; }
   table.data thead { display: table-header-group; }
@@ -978,6 +1279,13 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
 
     sections: list[str] = []
 
+    monthly_chart = _monthly_chart(analysis)
+    status_chart = _status_chart(analysis)
+    coverage_chart = _coverage_chart(analysis)
+    campaign_chart = _campaign_chart(analysis)
+    risk_chart = _risk_chart(analysis)
+    kpi_html = _kpi_html(analysis)
+
     sections.append(
         '<section class="act" id="act-1">'
         "<h2><span class=\"act-num\">Раздел 1.</span> Неиспользуемые права</h2>"
@@ -987,9 +1295,12 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         "</div>"
         f'<p class="lead">{html.escape(act1_lead)}</p>'
         + (f'<p class="muted">{html.escape(act1_context)}</p>' if act1_context else "")
+        + (monthly_chart + "<h3>Динамика использования</h3>" if monthly_chart else "")
+        + (status_chart if status_chart else "")
         + _table_html(_USAGE_HEADERS, usage_rows)
         + (
-            "<h3>Неиспользуемые выдачи по отделам</h3>" + _bars_html(bar_items)
+            "<h3>Неиспользуемые выдачи по отделам</h3>"
+            + _bars_html(bar_items)
             if bar_items
             else ""
         )
@@ -1020,7 +1331,13 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
             "<h2><span class=\"act-num\">Раздел 4.</span> Модель ролей</h2>"
             f'<p class="lead">{html.escape(act4_lead)}</p>'
             f'<p class="callout">{html.escape(act4_callout)}</p>'
-            + _metric_table_html(role_model_rows)
+            + (
+                '<div class="chart-pair">'
+                f"{coverage_chart}{_metric_table_html(role_model_rows)}"
+                "</div>"
+                if coverage_chart
+                else _metric_table_html(role_model_rows)
+            )
             + "</section>"
         )
 
@@ -1031,7 +1348,13 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
             "<h2><span class=\"act-num\">Раздел 5.</span> Кампания подтверждения</h2>"
             f'<p class="lead">{html.escape(campaign_lead)}</p>'
             f'<p class="callout">{html.escape(campaign_callout)}</p>'
-            + _metric_table_html(campaign_rows)
+            + (
+                '<div class="chart-pair">'
+                f"{campaign_chart}{_metric_table_html(campaign_rows)}"
+                "</div>"
+                if campaign_chart
+                else _metric_table_html(campaign_rows)
+            )
             + "<h3>Исключения на подтверждение</h3>"
             + _table_html(_CAMPAIGN_HEADERS, confirm_rows)
             + "</section>"
@@ -1047,6 +1370,7 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         "<p>Все числа получены прямыми запросами к базе.</p>"
         + _metric_table_html(metric_rows)
         + appendix_extra
+        + (risk_chart if risk_chart else "")
         + (
             "<h3>Топ рисковых выдач</h3>" + _table_html(_RISK_HEADERS, risk_rows)
             if risk_rows
@@ -1071,16 +1395,21 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         "<title>AccessMiner — отчёт о правах доступа</title>\n"
+        f'<link rel="icon" type="image/png" href="{app_icon.data_uri()}">\n'
         f"<style>{_STYLE}</style>\n"
         "</head>\n"
         "<body>\n"
         '<main class="report">\n'
         "<header class=\"masthead\">\n"
+        f'<img class="brand" src="{app_icon.data_uri()}" alt="Логотип AccessMiner">\n'
+        "<div>\n"
         '<div class="eyebrow">AccessMiner. Демонстрационный отчёт</div>\n'
         "<h1>Отчёт об использовании прав доступа</h1>\n"
         '<p class="subtitle">Данные синтетические и воспроизводятся по seed. '
         "Программа только читает данные и ничего не меняет.</p>\n"
+        "</div>\n"
         "</header>\n"
+        + (kpi_html + "\n" if kpi_html else "")
         + toc_html
         + "\n".join(sections)
         + "\n<footer class=\"foot\">Данные синтетические. "
@@ -1137,6 +1466,10 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
         },
     ]
 
+    tiles = _kpi_tiles(analysis)
+    if tiles:
+        blocks.append({"type": "kpi", "tiles": tiles})
+
     # Раздел 1
     blocks.append({"type": "heading", "text": "Раздел 1. Неиспользуемые права"})
     act1_headline = (
@@ -1147,6 +1480,18 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     blocks.append({"type": "paragraph", "text": act1_headline + act1_lead})
     if act1_context:
         blocks.append({"type": "paragraph", "text": act1_context})
+    monthly = _monthly_items(analysis)
+    if len(monthly) >= 2:
+        blocks.append(
+            {
+                "type": "chart_area",
+                "values": [item.get("events") for item in monthly],
+                "labels": [charts.month_label(item.get("month")) for item in monthly],
+                "caption": "События использования по месяцам",
+                "color": charts.SKY,
+                "height": 105.0,
+            }
+        )
     if usage_rows:
         blocks.append(_pdf_table(_USAGE_HEADERS, usage_rows, _USAGE_WIDTHS))
     else:
@@ -1172,18 +1517,46 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     # Раздел 4
     if act4 is not None:
         act4_lead, act4_callout = act4
-        blocks.append({"type": "heading", "text": "Раздел 4. Модель ролей"})
+        blocks.append(
+            {"type": "heading", "text": "Раздел 4. Модель ролей", "need": 150.0}
+        )
         blocks.append({"type": "paragraph", "text": act4_lead})
         blocks.append({"type": "paragraph", "text": act4_callout})
+        coverage = _coverage_data(analysis)
+        if coverage is not None:
+            segments, center_value, center_label = coverage
+            blocks.append(
+                {
+                    "type": "chart_donut",
+                    "segments": segments,
+                    "caption": "Покрытие фактического доступа моделью ролей",
+                    "center_value": center_value,
+                    "center_label": center_label,
+                }
+            )
         if role_model_rows:
             blocks.append(_pdf_table(_METRIC_HEADERS, role_model_rows, _METRIC_WIDTHS))
 
     # Кампания подтверждения
     if campaign is not None:
         campaign_lead, campaign_callout = campaign
-        blocks.append({"type": "heading", "text": "Раздел 5. Кампания подтверждения"})
+        blocks.append(
+            {"type": "heading", "text": "Раздел 5. Кампания подтверждения", "need": 150.0}
+        )
         blocks.append({"type": "paragraph", "text": campaign_lead})
         blocks.append({"type": "paragraph", "text": campaign_callout})
+        campaign_data = _campaign_data(analysis)
+        if campaign_data is not None:
+            segments, center_value = campaign_data
+            blocks.append(
+                {
+                    "type": "chart_donut",
+                    "segments": segments,
+                    "caption": "Решения кампании подтверждения",
+                    "center_value": center_value,
+                    "center_label": "решений",
+                }
+            )
         if campaign_rows:
             blocks.append(_pdf_table(_METRIC_HEADERS, campaign_rows, _METRIC_WIDTHS))
         blocks.append({"type": "heading", "text": "Исключения на подтверждение"})
@@ -1222,8 +1595,52 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
         )
 
     if bar_items:
-        blocks.append({"type": "heading", "text": "Неиспользуемые выдачи по отделам"})
-        blocks.append({"type": "bars", "items": bar_items})
+        blocks.append(
+            {
+                "type": "heading",
+                "text": "Неиспользуемые выдачи по отделам",
+                "need": 14.0 * len(bar_items) + 30.0,
+            }
+        )
+        blocks.append(
+            {
+                "type": "chart_bars",
+                "items": bar_items,
+                "caption": "Доля неиспользуемых выдач по отделам, %",
+                "max": 100.0,
+            }
+        )
+
+    status_segments = _status_segments(analysis)
+    if any(_num(segment.get("value")) > 0 for segment in status_segments):
+        blocks.append(
+            {"type": "heading", "text": "Динамика использования выдач", "need": 90.0}
+        )
+        blocks.append(
+            {
+                "type": "chart_stack",
+                "segments": status_segments,
+                "caption": "Статусы выдач по динамике использования",
+            }
+        )
+
+    risk_items = _risk_items(analysis)
+    if risk_items:
+        blocks.append(
+            {
+                "type": "heading",
+                "text": "Риск-оценка выдач",
+                "need": 14.0 * len(risk_items) + 30.0,
+            }
+        )
+        blocks.append(
+            {
+                "type": "chart_bars",
+                "items": risk_items,
+                "caption": "Риск-оценка выдач, баллы (красный — высокая критичность)",
+                "label_width": 210.0,
+            }
+        )
 
     blocks.append({"type": "heading", "text": "Качество данных"})
     if quality_rows:

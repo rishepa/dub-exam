@@ -837,6 +837,41 @@ def usage_trends(db_path: str, top_n: int = 20) -> dict[str, Any]:
     return {"months": len(months), "counts": counts, "fading_top": fading[:top_n]}
 
 
+def monthly_activity(db_path: str) -> list[dict[str, Any]]:
+    """Активность по месяцам окна наблюдения.
+
+    Возвращает список {"month", "events", "used_assignments", "accounts"}:
+    суммарное число событий использования, сколько выдач хоть раз использовалось
+    в этом месяце и сколько разных учётных записей было активно. Нужен для
+    графика динамики в отчёте; порядок — по возрастанию месяца.
+    """
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                window_start AS month,
+                COALESCE(SUM(count), 0) AS events,
+                SUM(CASE WHEN count > 0 THEN 1 ELSE 0 END) AS used_assignments,
+                COUNT(DISTINCT CASE WHEN count > 0 THEN account_id END) AS accounts
+            FROM usage_events
+            GROUP BY window_start
+            ORDER BY window_start
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+    return [
+        {
+            "month": str(row["month"]),
+            "events": int(row["events"] or 0),
+            "used_assignments": int(row["used_assignments"] or 0),
+            "accounts": int(row["accounts"] or 0),
+        }
+        for row in rows
+    ]
+
+
 def what_if_revoke_dead(db_path: str) -> dict[str, Any]:
     """Что изменится, если отозвать все неиспользуемые выдачи (без реального отзыва)."""
     not_used = """

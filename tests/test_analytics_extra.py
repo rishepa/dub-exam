@@ -244,6 +244,27 @@ class AnalyticsExtraTest(unittest.TestCase):
             self.assertIn("score", item)
             self.assertIn("reasons", item)
 
+    def test_monthly_activity(self) -> None:
+        self.seed_base()
+        next_id = 1
+        for entitlement_id in (1, 2):
+            next_id = self.assign(next_id, 1, entitlement_id)
+        self.conn.executemany(
+            "INSERT INTO usage_events VALUES (?,?,?,?,?,?)",
+            [
+                (1, 1, 1, "2026-01-01", 2, "2026-01-01"),
+                (2, 1, 2, "2026-01-01", 1, "2026-01-01"),
+                (3, 1, 2, "2026-03-01", 4, "2026-03-01"),
+            ],
+        )
+        self.conn.commit()
+
+        rows = analytics.monthly_activity(self.db_path)
+        self.assertEqual([row["month"] for row in rows], ["2026-01-01", "2026-03-01"])
+        self.assertEqual([row["events"] for row in rows], [3, 4])
+        self.assertEqual(rows[0]["used_assignments"], 2)
+        self.assertEqual(rows[0]["accounts"], 1)
+
     def test_empty_database(self) -> None:
         self.assertEqual(analytics.summary_numbers(self.db_path)["num_employees"], 0)
         self.assertEqual(
