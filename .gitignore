@@ -5,6 +5,10 @@ data/
 demo.db
 reports/
 
+# артефакты сборки исполняемых файлов
+build/
+dist/
+
 # python
 __pycache__/
 *.pyc

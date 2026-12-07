@@ -7,10 +7,12 @@ import csv
 import io
 import json
 import os
+import pathlib
 import tempfile
+import tomllib
 import unittest
 
-from accessminer import cli
+from accessminer import __version__, cli
 from accessminer.model import CSV_FILES
 
 
@@ -39,6 +41,19 @@ class CliTest(unittest.TestCase):
         stream.flush()
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn(b"usage", buffer.getvalue())
+
+    def test_version_matches_pyproject(self) -> None:
+        # --version не должен расходиться с метаданными пакета.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main(["--version"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertEqual(out.getvalue().strip(), f"accessminer {__version__}")
+
+        pyproject = pathlib.Path(__file__).resolve().parent.parent / "pyproject.toml"
+        declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+        self.assertEqual(declared, __version__)
 
     def test_generate_respects_users(self) -> None:
         data_dir = os.path.join(self.tmp, "data")

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "accessminer"
-version = "0.3.1"
+version = "0.4.0"
 description = "Система учёта прав доступа (role mining / access re-engineering MVP)"
 requires-python = ">=3.11"
 dependencies = []
@@ -19,6 +19,7 @@ classifiers = [
 
 [project.optional-dependencies]
 dev = ["ruff>=0.6", "mypy>=1.10"]
+build = ["pyinstaller>=6.5"]
 
 [project.scripts]
 accessminer = "accessminer.cli:main"

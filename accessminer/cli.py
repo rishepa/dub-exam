@@ -16,7 +16,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import analytics, miner, report, review
+from . import __version__, analytics, miner, report, review
 from .db import connect, json_path_for
 from .generator import dataset_hash, generate
 from .ingest import ingest, quality_report
@@ -261,6 +261,9 @@ def main(argv: list[str] | None = None) -> int:
     _safe_console()
     parser = argparse.ArgumentParser(
         prog="accessminer", description="AccessMiner: учёт прав доступа"
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
     )
     sub = parser.add_subparsers(dest="cmd")
 

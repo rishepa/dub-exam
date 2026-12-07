@@ -10,6 +10,37 @@ MVP для компаний с унаследованным ИТ-ландшаф�
 обязанностей и кампания подтверждения. В репозитории реализованы эти шаги
 и демонстрационный прогон на синтетических данных.
 
+## Готовые сборки
+
+В релизах лежат два исполняемых файла, собранных из этого же кода
+(`accessminer.spec`). Внутри файла — интерпретатор Python и стандартная
+библиотека, поэтому отдельно ставить Python не нужно.
+
+Windows (x86_64), PowerShell:
+
+```powershell
+.\accessminer-windows-x86_64.exe demo --users 800
+.\accessminer-windows-x86_64.exe --help
+```
+
+Linux (x86_64, glibc 2.35 и новее):
+
+```bash
+tar -xzf accessminer-linux-x86_64.tar.gz
+./accessminer demo --users 800
+./accessminer --help
+```
+
+Собрать самому:
+
+```bash
+python -m pip install -e ".[build]"
+python -m PyInstaller --clean --noconfirm accessminer.spec   # dist/accessminer(.exe)
+```
+
+Однопроходный файл чуть медленнее стартует (распаковка во временный каталог),
+зато не требует установки и работает без сети.
+
 ## Запуск
 
 ```bash
@@ -54,6 +85,16 @@ python -m accessminer demo --min-support 10 --min-role-size 3 --min-users 5
 ```
 
 Запуск без команды печатает справку.
+
+## Что нового в 0.4.0
+
+- Автономные сборки: `accessminer-windows-x86_64.exe` и
+  `accessminer-linux-x86_64.tar.gz` в релизе, Python на машине не нужен.
+- Обе сборки идут из одного `accessminer.spec`; CI собирает их и проверяет
+  полным демо-прогоном на Windows и Linux, по тегу публикуется релиз
+  вместе с `SHA256SUMS.txt`.
+- `accessminer --version` печатает версию.
+- Для повторной сборки: `python -m pip install -e ".[build]"`.
 
 ## Что нового в 0.3.1
 
@@ -165,7 +206,9 @@ ARCHITECTURE.md # слои, поток данных и алгоритмы
 USAGE.md        # руководство пользователя: форматы, маппинг, команды
 DEFENSE.md      # сценарий защиты и вероятные вопросы
 tests/          # приёмочные тесты
-.github/        # CI (Windows + Linux, ruff, mypy)
+accessminer.spec # сборка автономного exe/ELF (PyInstaller)
+packaging/      # точка входа для замороженной сборки
+.github/        # CI (Windows + Linux, ruff, mypy) и сборка бинарников
 ```
 
 ## Что заложено в демо-данные
