@@ -8,6 +8,10 @@ GUI — тонкая обёртка над той же цепочкой, что 
 generate -> ingest -> analyze -> mine -> campaign -> report. Вся тяжёлая
 работа идёт в фоновом потоке, чтобы окно не зависало; прогресс и результат
 возвращаются в основной поток через очередь.
+
+Оформление: Catppuccin Latte, скруглённые карточки и кнопки. Pillow
+используется для сглаживания, если установлен; без него интерфейс
+остаётся рабочим.
 """
 
 from __future__ import annotations
@@ -15,8 +19,8 @@ from __future__ import annotations
 import os
 import queue
 import threading
+import time
 import tkinter as tk
-import tkinter.font as tkfont
 import traceback
 import webbrowser
 from collections.abc import Callable
@@ -25,7 +29,34 @@ from typing import Any
 
 from . import __version__
 from . import icon as app_icon
+from . import theme
 from .cli import DEFAULT_SEED, DEFAULT_USERS
+from .theme import (
+    BASE,
+    BG,
+    CARD,
+    CRUST,
+    MAUVE,
+    MANTLE,
+    MAROON,
+    OVERLAY1,
+    PEACH,
+    RED,
+    SKY,
+    SUBTEXT0,
+    SUBTEXT1,
+    SURFACE0,
+    SURFACE1,
+    TEAL,
+    TEXT,
+    YELLOW,
+    Card,
+    PillButton,
+    ScrollFrame,
+    add_memphis,
+)
+
+FAST_USERS = 300
 
 # --- пайплайн с прогрессом ----------------------------------------------------
 
@@ -49,19 +80,19 @@ def run_pipeline(
     os.makedirs(data_dir, exist_ok=True)
     os.makedirs(out_dir, exist_ok=True)
 
-    progress("1/4. Генерация синтетического датасета…")
+    progress("Шаг 1 из 4. Генерация данных")
     gen = generate(data_dir, seed=seed, num_users=num_users)
     progress(
         f"    сотрудников {gen.get('num_users')}, систем {gen.get('num_systems')}, "
         f"прав {gen.get('num_entitlements')}, выдач {gen.get('num_assignments')}"
     )
 
-    progress("2/4. Загрузка CSV в SQLite…")
+    progress("Шаг 2 из 4. Загрузка в SQLite")
     ing = ingest(data_dir, db_path)
-    total_rows = sum(int(v) for v in ing["counts"].values())
-    progress(f"    загружено таблиц {len(ing['counts'])}, строк {total_rows}")
+    total_rows = sum(int(value) for value in ing["counts"].values())
+    progress(f"    таблиц {len(ing['counts'])}, строк {total_rows}")
 
-    progress("3/4. Аналитика, поиск ролей и кампания подтверждения…")
+    progress("Шаг 3 из 4. Аналитика, роли и кампания подтверждения")
     analysis = collect_analysis(
         db_path,
         generation=gen,
@@ -69,7 +100,7 @@ def run_pipeline(
         progress=progress,
     )
 
-    progress("4/4. Сборка отчёта (HTML и PDF)…")
+    progress("Шаг 4 из 4. Сборка отчёта")
     paths = report.write_report(out_dir, analysis, db_path)
 
     return analysis, paths
@@ -95,21 +126,6 @@ def _fmt_pct(value: Any) -> str:
     return f"{number:.1f}%".replace(".", ",")
 
 
-# --- палитра -------------------------------------------------------------------
-
-BG = "#f2f4f7"
-CARD = "#ffffff"
-INK = "#1d2939"
-MUTED = "#667085"
-LINE = "#d0d5dd"
-ACCENT = "#b42318"
-SKY = "#175cd3"
-VIOLET = "#6941c6"
-AMBER = "#b54708"
-GREEN = "#027a48"
-TRACK = "#eaecf0"
-
-
 # --- приложение ----------------------------------------------------------------
 
 class AccessMinerApp:
@@ -120,20 +136,40 @@ class AccessMinerApp:
         self.paths: dict[str, str] | None = None
         self.departments: list[dict[str, Any]] = []
         self._logo_source: tk.PhotoImage | None = None
+        self._about_window: tk.Toplevel | None = None
+        self._started_at = 0.0
+        self._preset_guard = False
+        self._advanced_open = False
 
         root.title("AccessMiner: учёт прав доступа")
-        root.geometry("1040x780")
-        root.minsize(900, 680)
+        root.geometry("1120x800")
+        root.minsize(980, 700)
         root.configure(background=BG)
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(1, weight=1)
+
+        self.family = theme.pick_family(root)
+        self.mono = theme.pick_mono(root)
+
+        self.seed_var = tk.StringVar(value=str(DEFAULT_SEED))
+        self.users_var = tk.StringVar(value=str(DEFAULT_USERS))
+        self.data_var = tk.StringVar(value="data")
+        self.db_var = tk.StringVar(value="demo.db")
+        self.out_var = tk.StringVar(value="reports")
 
         self._set_icon()
         self._build_style()
-        self._build_widgets()
+        self._build_header()
+        self._build_content()
+        self._build_footer()
+        self._bind_keys()
 
-        # Поллинг очереди из фонового потока.
+        self.users_var.trace_add("write", self._on_users_changed)
+        self._select_preset("full")
+
         self.root.after(100, self._poll)
 
-    # --- иконка и шрифты --------------------------------------------------------
+    # --- иконка и стиль --------------------------------------------------------
 
     def _set_icon(self) -> None:
         """Иконка окна: PNG вшит в код, внешних файлов не нужно."""
@@ -143,220 +179,401 @@ class AccessMinerApp:
         except tk.TclError:
             self._logo_source = None
 
-    def _family(self) -> str:
-        return tkfont.nametofont("TkDefaultFont").actual("family")
-
-    # --- стиль -----------------------------------------------------------------
-
     def _build_style(self) -> None:
         style = ttk.Style()
         try:
             style.theme_use("clam")
         except tk.TclError:
             pass
-        family = self._family()
-        style.configure("TFrame", background=BG)
-        style.configure("TLabel", background=BG, foreground=INK)
-        style.configure("Card.TFrame", background=CARD)
-        style.configure("Card.TLabel", background=CARD, foreground=INK)
         style.configure(
-            "Title.TLabel",
-            background=INK,
-            foreground="#ffffff",
-            font=(family, 20, "bold"),
+            "Cat.Horizontal.TProgressbar",
+            troughcolor=SURFACE0,
+            background=MAUVE,
+            bordercolor=SURFACE0,
+            lightcolor=MAUVE,
+            darkcolor=MAUVE,
+            thickness=8,
         )
-        style.configure(
-            "Subtitle.TLabel", background=INK, foreground="#c3cbd8", font=(family, 10)
-        )
-        style.configure(
-            "Band.TLabel", background=INK, foreground="#c3cbd8", font=(family, 9)
-        )
-        style.configure("Section.TLabel", background=CARD, foreground=MUTED,
-                        font=(family, 9, "bold"))
-        style.configure(
-            "Hero.TLabel",
-            background=CARD,
-            foreground=ACCENT,
-            font=(family, 46, "bold"),
-        )
-        style.configure(
-            "HeroCaption.TLabel", background=CARD, foreground="#344054",
-            font=(family, 11),
-        )
-        style.configure("KpiLabel.TLabel", background=CARD, foreground=MUTED,
-                        font=(family, 8, "bold"))
-        style.configure(
-            "KpiValue.TLabel", background=CARD, foreground=INK, font=(family, 16, "bold")
-        )
-        style.configure("KpiNote.TLabel", background=CARD, foreground=MUTED,
-                        font=(family, 8))
-        style.configure(
-            "Accent.TButton",
-            background=ACCENT,
-            foreground="#ffffff",
-            font=(family, 11, "bold"),
-            padding=(20, 9),
-            borderwidth=0,
-        )
-        style.map(
-            "Accent.TButton",
-            background=[("active", "#912018"), ("disabled", "#d9a19c")],
-        )
-        style.configure("TButton", padding=(14, 7), font=(family, 10))
-        style.configure(
-            "FieldLabel.TLabel", background=CARD, foreground=MUTED, font=(family, 8, "bold")
-        )
-        style.configure("Hint.TLabel", background=BG, foreground=MUTED, font=(family, 9))
         self.style = style
 
-    # --- виджеты ---------------------------------------------------------------
+    # --- шапка -----------------------------------------------------------------
 
-    def _build_widgets(self) -> None:
-        family = self._family()
+    def _build_header(self) -> None:
+        header = tk.Frame(self.root, background=BASE)
+        header.grid(row=0, column=0, sticky="ew")
 
-        # Шапка: тёмная полоса с логотипом и версией.
-        band = tk.Frame(self.root, background=INK)
-        band.pack(fill="x")
-        band_inner = tk.Frame(band, background=INK)
-        band_inner.pack(fill="x", padx=20, pady=14)
+        inner = tk.Frame(header, background=BASE)
+        inner.pack(fill="x", padx=24, pady=(12, 10))
+
+        actions = tk.Frame(inner, background=BASE)
+        actions.pack(side="right")
+        tk.Label(
+            actions,
+            text=f"версия {__version__}",
+            background=BASE,
+            foreground=OVERLAY1,
+            font=(self.family, 9),
+        ).pack(side="left", padx=(0, 14))
+        PillButton(
+            actions,
+            "О программе",
+            self._show_about,
+            variant="ghost",
+            height=34,
+            padx=14,
+            font_size=9,
+        ).pack(side="left")
+
+        deco = add_memphis(inner, 210, 74)
+        deco.pack(side="right", padx=(12, 6))
+
+        brand = tk.Frame(inner, background=BASE)
+        brand.pack(side="left", fill="y")
 
         if self._logo_source is not None:
             logo = self._logo_source.subsample(2, 2)
-            logo_label = tk.Label(band_inner, image=logo, background=INK, borderwidth=0)
-            logo_label.image = logo  # type: ignore[attr-defined]  # ссылка, иначе Tk соберёт картинку
+            logo_label = tk.Label(
+                brand, image=logo, background=BASE, borderwidth=0
+            )
+            logo_label.image = logo  # type: ignore[attr-defined]
             logo_label.pack(side="left", padx=(0, 14))
 
-        titles = tk.Frame(band_inner, background=INK)
+        titles = tk.Frame(brand, background=BASE)
         titles.pack(side="left")
-        ttk.Label(titles, text="AccessMiner", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(
+        tk.Label(
+            titles,
+            text="AccessMiner",
+            background=BASE,
+            foreground=TEXT,
+            font=(self.family, 20, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
             titles,
             text="Учёт прав доступа: неиспользуемые права, роли и SoD",
-            style="Subtitle.TLabel",
+            background=BASE,
+            foreground=SUBTEXT1,
+            font=(self.family, 10),
         ).pack(anchor="w")
 
-        ttk.Label(
-            band_inner, text=f"версия {__version__}", style="Band.TLabel"
-        ).pack(side="right")
-
-        # Параметры запуска.
-        params = ttk.Frame(self.root, style="Card.TFrame")
-        params.pack(fill="x", padx=20, pady=(16, 10))
-        for column in range(6):
-            params.columnconfigure(column, weight=1 if column % 2 else 0)
-
-        self.seed_var = tk.StringVar(value=str(DEFAULT_SEED))
-        self.users_var = tk.StringVar(value=str(DEFAULT_USERS))
-        self.data_var = tk.StringVar(value="data")
-        self.db_var = tk.StringVar(value="demo.db")
-        self.out_var = tk.StringVar(value="reports")
-
-        fields = [
-            ("SEED", self.seed_var),
-            ("СОТРУДНИКОВ", self.users_var),
-            ("КАТАЛОГ ДАННЫХ", self.data_var),
-            ("ФАЙЛ БД", self.db_var),
-            ("КАТАЛОГ ОТЧЁТОВ", self.out_var),
-        ]
-        for index, (label, var) in enumerate(fields):
-            row = (index // 3) * 2
-            column = (index % 3) * 2
-            ttk.Label(
-                params, text=label, style="FieldLabel.TLabel"
-            ).grid(row=row, column=column, sticky="w", padx=12, pady=(10, 0))
-            ttk.Entry(params, textvariable=var).grid(
-                row=row + 1,
-                column=column,
-                columnspan=2,
-                sticky="ew",
-                padx=(12, 12),
-                pady=(2, 6),
+        stripe = tk.Frame(header, background=BASE)
+        stripe.pack(fill="x")
+        for color in (MAUVE, PEACH, TEAL, SKY):
+            tk.Frame(stripe, background=color, height=3).pack(
+                side="left", fill="x", expand=True
             )
 
-        actions = ttk.Frame(params, style="Card.TFrame")
-        actions.grid(row=4, column=0, columnspan=6, sticky="ew", padx=12, pady=(4, 12))
-        self.run_btn = ttk.Button(
-            actions,
-            text="Запустить анализ",
-            style="Accent.TButton",
-            command=self._start,
+    # --- основная часть --------------------------------------------------------
+
+    def _build_content(self) -> None:
+        content = tk.Frame(self.root, background=BG)
+        content.grid(row=1, column=0, sticky="nsew", padx=24, pady=15)
+        content.columnconfigure(0, weight=1)
+        content.rowconfigure(1, weight=1)
+
+        self.params_card = Card(content, autosize=True, padding=16)
+        self.params_card.grid(row=0, column=0, sticky="ew")
+        self._build_params(self.params_card.inner)
+
+        body = tk.Frame(content, background=BG)
+        body.grid(row=1, column=0, sticky="nsew", pady=(10, 0))
+        body.columnconfigure(0, weight=2)
+        body.columnconfigure(1, weight=3)
+        body.rowconfigure(0, weight=1)
+
+        self._build_log(body)
+        self._build_results(body)
+
+    def _build_params(self, parent: tk.Frame) -> None:
+        head = tk.Frame(parent, background=CARD)
+        head.pack(fill="x")
+
+        tk.Label(
+            head,
+            text="Параметры запуска",
+            background=CARD,
+            foreground=TEXT,
+            font=(self.family, 13, "bold"),
+        ).pack(side="left")
+
+        presets = tk.Frame(head, background=CARD)
+        presets.pack(side="left", padx=18)
+        self.preset_fast = PillButton(
+            presets,
+            "Быстрый тест",
+            lambda: self._apply_preset(FAST_USERS, "fast"),
+            variant="secondary",
+            height=32,
+            padx=14,
+            font_size=9,
+        )
+        self.preset_fast.pack(side="left", padx=(0, 6))
+        self.preset_full = PillButton(
+            presets,
+            "Полный прогон",
+            lambda: self._apply_preset(DEFAULT_USERS, "full"),
+            variant="secondary",
+            height=32,
+            padx=14,
+            font_size=9,
+        )
+        self.preset_full.pack(side="left")
+
+        self.advanced_btn = PillButton(
+            head,
+            "Дополнительно",
+            self._toggle_advanced,
+            variant="ghost",
+            height=32,
+            padx=14,
+            font_size=9,
+        )
+        self.advanced_btn.pack(side="right")
+
+        self.preset_hint = tk.Label(
+            parent,
+            text="",
+            background=CARD,
+            foreground=SUBTEXT0,
+            font=(self.family, 9),
+            anchor="w",
+        )
+        self.preset_hint.pack(fill="x", pady=(6, 12))
+
+        action = tk.Frame(parent, background=CARD)
+        action.pack(fill="x")
+        self.run_btn = PillButton(
+            action,
+            "Запустить анализ",
+            self._start,
+            variant="primary",
+            height=42,
+            padx=24,
+            font_size=11,
         )
         self.run_btn.pack(side="left")
 
+        self.status_var = tk.StringVar(value="Готов к запуску")
+        tk.Label(
+            action,
+            textvariable=self.status_var,
+            background=CARD,
+            foreground=SUBTEXT0,
+            font=(self.family, 9),
+        ).pack(side="left", padx=14)
+
         self.progress = ttk.Progressbar(
-            actions, mode="indeterminate", length=170, maximum=100
-        )
-        self.status_var = tk.StringVar(value="Готов к запуску.")
-        ttk.Label(actions, textvariable=self.status_var, style="Hint.TLabel").pack(
-            side="left", padx=14
+            action,
+            style="Cat.Horizontal.TProgressbar",
+            mode="determinate",
+            maximum=100,
+            length=210,
         )
 
-        self.html_btn = ttk.Button(
-            actions,
-            text="Открыть HTML-отчёт",
+        self.advanced = tk.Frame(parent, background=CARD)
+        self._build_advanced(self.advanced)
+
+    def _build_advanced(self, parent: tk.Frame) -> None:
+        for column in range(3):
+            parent.columnconfigure(column, weight=1)
+
+        fields = [
+            ("Seed", self.seed_var, 0, 0),
+            ("Сотрудников", self.users_var, 0, 1),
+            ("Каталог данных", self.data_var, 0, 2),
+            ("Файл базы", self.db_var, 1, 0),
+            ("Каталог отчётов", self.out_var, 1, 1),
+        ]
+        for label, var, row, column in fields:
+            cell = tk.Frame(parent, background=CARD)
+            cell.grid(
+                row=row,
+                column=column,
+                sticky="ew",
+                padx=(0 if column == 0 else 14, 0),
+                pady=(0, 10),
+            )
+            tk.Label(
+                cell,
+                text=label,
+                background=CARD,
+                foreground=SUBTEXT0,
+                font=(self.family, 9, "bold"),
+            ).pack(anchor="w", pady=(0, 4))
+            tk.Entry(
+                cell,
+                textvariable=var,
+                background=CRUST,
+                foreground=TEXT,
+                insertbackground=TEXT,
+                disabledbackground=CRUST,
+                relief="flat",
+                borderwidth=0,
+                highlightthickness=1,
+                highlightbackground=SURFACE1,
+                highlightcolor=MAUVE,
+                font=(self.family, 10),
+            ).pack(fill="x", ipady=6, ipadx=8)
+
+    def _build_log(self, body: tk.Frame) -> None:
+        card = Card(body, padding=16)
+        card.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+
+        head = tk.Frame(card.inner, background=CARD)
+        head.pack(fill="x")
+        tk.Label(
+            head,
+            text="Ход выполнения",
+            background=CARD,
+            foreground=TEXT,
+            font=(self.family, 11, "bold"),
+        ).pack(side="left")
+
+        self.log = scrolledtext.ScrolledText(
+            card.inner,
+            height=8,
+            wrap="word",
+            font=(self.mono, 9),
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=SURFACE0,
+            borderwidth=0,
+            background=MANTLE,
+            foreground=TEXT,
+            insertbackground=TEXT,
             state="disabled",
-            command=lambda: self._open("html"),
+            padx=12,
+            pady=10,
         )
-        self.pdf_btn = ttk.Button(
-            actions, text="Открыть PDF", state="disabled", command=lambda: self._open("pdf")
+        self.log.pack(fill="both", expand=True, pady=(10, 0))
+        try:
+            self.log.vbar.configure(
+                background=SURFACE1,
+                troughcolor=MANTLE,
+                activebackground=OVERLAY1,
+                relief="flat",
+                borderwidth=0,
+                highlightthickness=0,
+                width=10,
+            )
+        except tk.TclError:  # pragma: no cover
+            pass
+        self.log.tag_configure("hint", foreground=OVERLAY1)
+        self.log.configure(state="normal")
+        self.log.insert("end", "Здесь появятся шаги анализа.", "hint")
+        self.log.configure(state="disabled")
+
+    def _build_results(self, body: tk.Frame) -> None:
+        card = Card(body, padding=16)
+        card.grid(row=0, column=1, sticky="nsew")
+
+        head = tk.Frame(card.inner, background=CARD)
+        head.pack(fill="x")
+        tk.Label(
+            head,
+            text="Результаты",
+            background=CARD,
+            foreground=TEXT,
+            font=(self.family, 11, "bold"),
+        ).pack(side="left")
+
+        self.pdf_btn = PillButton(
+            head,
+            "PDF",
+            lambda: self._open("pdf"),
+            variant="ghost",
+            height=30,
+            padx=12,
+            font_size=9,
         )
         self.pdf_btn.pack(side="right")
-        self.html_btn.pack(side="right", padx=8)
-
-        body = ttk.Frame(self.root)
-        body.pack(fill="both", expand=True, padx=20, pady=(0, 12))
-        body.columnconfigure(0, weight=3)
-        body.columnconfigure(1, weight=2)
-        body.rowconfigure(0, weight=1)
-
-        # Левая колонка — журнал выполнения.
-        left = ttk.Frame(body, style="Card.TFrame")
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        ttk.Label(left, text="ЖУРНАЛ", style="Section.TLabel").pack(
-            anchor="w", padx=14, pady=(12, 6)
+        self.html_btn = PillButton(
+            head,
+            "HTML-отчёт",
+            lambda: self._open("html"),
+            variant="ghost",
+            height=30,
+            padx=12,
+            font_size=9,
         )
-        self.log = scrolledtext.ScrolledText(
-            left,
-            height=18,
-            wrap="word",
-            font=(family, 9),
-            relief="flat",
-            highlightthickness=0,
-            borderwidth=0,
-            background="#f9fafb",
-            foreground=INK,
-            insertbackground=INK,
-            state="disabled",
-            padx=8,
-            pady=6,
-        )
-        self.log.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        self.html_btn.pack(side="right", padx=(0, 8))
+        self.pdf_btn.set_state("disabled")
+        self.html_btn.set_state("disabled")
 
-        # Правая колонка — результаты.
-        right = ttk.Frame(body, style="Card.TFrame")
-        right.grid(row=0, column=1, sticky="nsew")
-        self.results = right
-
-        footer = ttk.Frame(self.root)
-        footer.pack(fill="x", padx=20, pady=(0, 10))
+        self.results_scroll = ScrollFrame(card.inner, background=CARD)
+        self.results_scroll.pack(fill="both", expand=True, pady=(10, 0))
+        self.results_body = self.results_scroll.body
         self._render_placeholder()
+        self.results_scroll.bind_wheel()
 
-    def _render_placeholder(self) -> None:
-        for child in self.results.winfo_children():
-            child.destroy()
-        ttk.Label(self.results, text="РЕЗУЛЬТАТ", style="Section.TLabel").pack(
-            anchor="w", padx=14, pady=(12, 6)
-        )
-        ttk.Label(
-            self.results,
-            text="Запустите анализ: здесь появятся доля неиспользуемых выдач, "
-            "покрытие модели ролей, кампания и график по отделам.",
-            style="HeroCaption.TLabel",
-            wraplength=380,
-            justify="left",
-        ).pack(anchor="w", padx=14, pady=(6, 12))
+    def _build_footer(self) -> None:
+        footer = tk.Frame(self.root, background=BG)
+        footer.grid(row=2, column=0, sticky="ew", padx=24, pady=(0, 12))
+        tk.Label(
+            footer,
+            text="Данные синтетические. Программа только читает выгрузки.",
+            background=BG,
+            foreground=OVERLAY1,
+            font=(self.family, 9),
+        ).pack(side="left")
+        tk.Label(
+            footer,
+            text="Ctrl+Enter: запуск, F1: справка",
+            background=BG,
+            foreground=OVERLAY1,
+            font=(self.family, 9),
+        ).pack(side="right")
 
-    # --- логирование -----------------------------------------------------------
+    def _bind_keys(self) -> None:
+        self.root.bind("<Control-Return>", self._on_run_key)
+        self.root.bind("<F1>", self._on_help_key)
+
+    def _on_run_key(self, _event: tk.Event) -> str:
+        self._start()
+        return "break"
+
+    def _on_help_key(self, _event: tk.Event) -> str:
+        self._show_about()
+        return "break"
+
+    # --- параметры и пресеты ----------------------------------------------------
+
+    def _on_users_changed(self, *_args: Any) -> None:
+        if self._preset_guard:
+            return
+        self._select_preset(None)
+    def _apply_preset(self, users: int, key: str) -> None:
+        self._preset_guard = True
+        self.users_var.set(str(users))
+        self._preset_guard = False
+        self._select_preset(key)
+
+    def _select_preset(self, key: str | None) -> None:
+        hints = {
+            "fast": "300 сотрудников. Небольшой набор для быстрой проверки.",
+            "full": "2 500 сотрудников, 12 систем. Полный набор данных и отчётов.",
+            None: "Ручные параметры. Значения заданы в блоке «Дополнительно».",
+        }
+        if key == "fast":
+            self.preset_fast.set_variant("selected")
+            self.preset_full.set_variant("secondary")
+        elif key == "full":
+            self.preset_fast.set_variant("secondary")
+            self.preset_full.set_variant("selected")
+        else:
+            self.preset_fast.set_variant("secondary")
+            self.preset_full.set_variant("secondary")
+        self.preset_hint.configure(text=hints[key])
+
+    def _toggle_advanced(self) -> None:
+        self._advanced_open = not self._advanced_open
+        if self._advanced_open:
+            self.advanced.pack(fill="x", pady=(14, 0))
+            self.advanced_btn.set_text("Свернуть параметры")
+        else:
+            self.advanced.pack_forget()
+            self.advanced_btn.set_text("Дополнительно")
+
+    # --- журнал ----------------------------------------------------------------
 
     def _log(self, text: str) -> None:
         self.log.configure(state="normal")
@@ -364,7 +581,7 @@ class AccessMinerApp:
         self.log.see("end")
         self.log.configure(state="disabled")
 
-    # --- запуск -----------------------------------------------------------------
+    # --- запуск ----------------------------------------------------------------
 
     def _read_int(self, var: tk.StringVar, default: int) -> int:
         try:
@@ -376,11 +593,20 @@ class AccessMinerApp:
         if self.running:
             return
         self.running = True
-        self.run_btn.configure(state="disabled")
-        self.status_var.set("Выполняется…")
-        self.progress.pack(side="left", padx=14)
-        self.progress.start(12)
+        self._started_at = time.monotonic()
+        self.run_btn.set_state("disabled")
+        self.run_btn.set_text("Идёт анализ")
+        self.status_var.set("Идёт анализ")
+        if not self.progress.winfo_ismapped():
+            self.progress.pack(side="right")
+        self.progress.configure(mode="indeterminate", value=0)
+        self.progress.start(14)
         self._clear_results()
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
+        self.pdf_btn.set_state("disabled")
+        self.html_btn.set_state("disabled")
 
         seed = self._read_int(self.seed_var, DEFAULT_SEED)
         users = self._read_int(self.users_var, DEFAULT_USERS)
@@ -388,11 +614,18 @@ class AccessMinerApp:
         db_path = str(self.db_var.get()).strip() or "demo.db"
         out_dir = str(self.out_var.get()).strip() or "reports"
 
+        self._log(f"Seed {seed}, сотрудников {users}.")
+        self._log(f"Данные: {data_dir}, база: {db_path}, отчёты: {out_dir}.")
+
         def worker() -> None:
             try:
                 analysis, paths = run_pipeline(
-                    data_dir, db_path, out_dir, seed, users,
-                    progress=lambda s: self.queue.put(("log", s)),
+                    data_dir,
+                    db_path,
+                    out_dir,
+                    seed,
+                    users,
+                    progress=lambda text: self.queue.put(("log", text)),
                 )
                 self.queue.put(("done", (analysis, paths)))
             except Exception:  # noqa: BLE001 — показать пользователю в журнале
@@ -414,131 +647,248 @@ class AccessMinerApp:
             pass
         self.root.after(100, self._poll)
 
-    # --- завершение -------------------------------------------------------------
-
-    def _stop_progress(self) -> None:
-        self.progress.stop()
-        self.progress.pack_forget()
-
     def _on_done(self, payload: tuple[dict[str, Any], dict[str, str]]) -> None:
         analysis, paths = payload
         self.paths = paths
         self._show_results(analysis)
-        self._log("Готово.")
+        elapsed = max(0.0, time.monotonic() - self._started_at)
+        seconds = f"{elapsed:.0f} с"
+        self._log(f"Готово за {seconds}.")
         self._log(f"HTML: {paths['html']}")
         self._log(f"PDF:  {paths['pdf']}")
         self.running = False
-        self._stop_progress()
-        self.run_btn.configure(state="normal")
-        self.status_var.set("Готово.")
-        self.html_btn.configure(state="normal")
-        self.pdf_btn.configure(state="normal")
+        self.progress.stop()
+        self.progress.configure(mode="determinate", value=100)
+        self.run_btn.set_state("normal")
+        self.run_btn.set_text("Запустить анализ")
+        self.status_var.set(f"Готово за {seconds}")
+        self.html_btn.set_state("normal")
+        self.pdf_btn.set_state("normal")
 
     def _on_error(self, tb: str) -> None:
         self._log("Ошибка:\n" + tb)
         self.running = False
-        self._stop_progress()
-        self.run_btn.configure(state="normal")
-        self.status_var.set("Ошибка (см. журнал).")
+        self.progress.stop()
+        self.progress.configure(mode="determinate", value=0)
+        self.progress.pack_forget()
+        self.run_btn.set_state("normal")
+        self.run_btn.set_text("Запустить анализ")
+        self.status_var.set("Ошибка. Подробности в журнале.")
+        self.pdf_btn.set_state("disabled")
+        self.html_btn.set_state("disabled")
 
     def _clear_results(self) -> None:
-        for child in self.results.winfo_children():
+        for child in self.results_body.winfo_children():
             child.destroy()
-        self.html_btn.configure(state="disabled")
-        self.pdf_btn.configure(state="disabled")
+        self.html_btn.set_state("disabled")
+        self.pdf_btn.set_state("disabled")
         self.paths = None
         self.departments = []
+        self.chart = None
+        self.results_body.update_idletasks()
+        self.results_scroll.refresh()
 
-    # --- вывод результатов ------------------------------------------------------
+    # --- результаты ------------------------------------------------------------
 
-    def _kpi_card(
-        self, parent: tk.Frame, column: int, row: int, label: str, value: str,
-        note: str, color: str,
+    def _render_placeholder(self) -> None:
+        for child in self.results_body.winfo_children():
+            child.destroy()
+
+        wrap = tk.Frame(self.results_body, background=CARD)
+        wrap.pack(expand=True)
+
+        art = tk.Canvas(
+            wrap,
+            width=132,
+            height=106,
+            background=CARD,
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        art.pack(pady=(0, 12))
+        art.create_oval(
+            18, 8, 114, 104, outline=theme.blend(MAUVE, BASE, 0.45), width=3
+        )
+        art.create_line(
+            42, 74, 42, 48, width=10, capstyle="round", fill=PEACH
+        )
+        art.create_line(
+            64, 74, 64, 30, width=10, capstyle="round", fill=MAUVE
+        )
+        art.create_line(
+            86, 74, 86, 58, width=10, capstyle="round", fill=TEAL
+        )
+        art.create_oval(28, 22, 38, 32, fill=YELLOW, outline="")
+
+        tk.Label(
+            wrap,
+            text="Здесь появятся результаты",
+            background=CARD,
+            foreground=TEXT,
+            font=(self.family, 13, "bold"),
+        ).pack()
+        tk.Label(
+            wrap,
+            text="Запустите анализ: появятся доля неиспользуемых выдач, "
+            "покрытие модели ролей, кампания и график по отделам.",
+            background=CARD,
+            foreground=SUBTEXT0,
+            font=(self.family, 9),
+            wraplength=360,
+            justify="center",
+        ).pack(pady=(4, 0))
+
+    def _kpi_tile(
+        self,
+        parent: tk.Frame,
+        column: int,
+        row: int,
+        label: str,
+        value: str,
+        color: str,
     ) -> None:
-        card = tk.Frame(parent, background=CARD, highlightthickness=1,
-                        highlightbackground="#e4e7ec")
-        card.grid(row=row, column=column, sticky="nsew", padx=4, pady=4)
-        strip = tk.Frame(card, background=color, width=4)
-        strip.pack(side="left", fill="y")
-        inner = tk.Frame(card, background=CARD)
-        inner.pack(side="left", fill="both", expand=True, padx=8, pady=6)
-        tk.Label(inner, text=label, background=CARD, foreground=MUTED,
-                 font=(self._family(), 8, "bold")).pack(anchor="w")
-        tk.Label(inner, text=value, background=CARD, foreground=INK,
-                 font=(self._family(), 15, "bold")).pack(anchor="w")
-        if note:
-            tk.Label(inner, text=note, background=CARD, foreground=MUTED,
-                     font=(self._family(), 8), wraplength=190,
-                     justify="left").pack(anchor="w")
+        tile = tk.Frame(
+            parent,
+            background=MANTLE,
+            highlightthickness=1,
+            highlightbackground=SURFACE0,
+        )
+        tile.grid(row=row, column=column, sticky="nsew", padx=4, pady=3)
+
+        inner = tk.Frame(tile, background=MANTLE)
+        inner.pack(fill="both", expand=True, padx=11, pady=5)
+
+        top = tk.Frame(inner, background=MANTLE)
+        top.pack(fill="x")
+        dot = tk.Canvas(
+            top,
+            width=10,
+            height=10,
+            background=MANTLE,
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        dot.pack(side="left")
+        dot.create_oval(1, 1, 9, 9, fill=color, outline="")
+        tk.Label(
+            top,
+            text=label,
+            background=MANTLE,
+            foreground=SUBTEXT0,
+            font=(self.family, 8, "bold"),
+        ).pack(side="left", padx=(6, 0))
+
+        bottom = tk.Frame(inner, background=MANTLE)
+        bottom.pack(fill="x", pady=(1, 0))
+        tk.Label(
+            bottom,
+            text=value,
+            background=MANTLE,
+            foreground=TEXT,
+            font=(self.family, 15, "bold"),
+        ).pack(side="left")
 
     def _show_results(self, analysis: dict[str, Any]) -> None:
         dead = analysis.get("dead_access") or {}
-        rm = (analysis.get("roles_model") or {}).get("metrics") or {}
+        roles = (analysis.get("roles_model") or {}).get("metrics") or {}
         campaign = (analysis.get("campaign") or {}).get("summary") or {}
         sod = analysis.get("sod") or []
 
-        self._render_placeholder()
-        ttk.Label(self.results, text="РЕЗУЛЬТАТ", style="Section.TLabel").pack(
-            anchor="w", padx=14, pady=(12, 0)
-        )
-        ttk.Label(
-            self.results, text=_fmt_pct(dead.get("rate")), style="Hero.TLabel"
-        ).pack(anchor="w", padx=14)
-        ttk.Label(
-            self.results,
-            text=f"{_fmt_int(dead.get('dead'))} из {_fmt_int(dead.get('total'))} "
-            "выдач не использовались ни разу за 12 месяцев.",
-            style="HeroCaption.TLabel",
-            wraplength=380,
-            justify="left",
-        ).pack(anchor="w", padx=14, pady=(0, 10))
+        for child in self.results_body.winfo_children():
+            child.destroy()
 
-        cards = tk.Frame(self.results, background=CARD)
-        cards.pack(fill="x", padx=10)
-        cards.columnconfigure(0, weight=1, uniform="kpi")
-        cards.columnconfigure(1, weight=1, uniform="kpi")
+        hero = tk.Frame(self.results_body, background=CARD)
+        hero.pack(fill="x", pady=(0, 6))
+        hero.columnconfigure(1, weight=1)
+        tk.Label(
+            hero,
+            text=_fmt_pct(dead.get("rate")),
+            background=CARD,
+            foreground=RED,
+            font=(self.family, 32, "bold"),
+        ).grid(row=0, column=0, sticky="w")
+
+        hero_text = tk.Frame(hero, background=CARD)
+        hero_text.grid(row=0, column=1, sticky="w", padx=(14, 0), pady=(6, 0))
+        tk.Label(
+            hero_text,
+            text="Доля неиспользуемых выдач",
+            background=CARD,
+            foreground=SUBTEXT0,
+            font=(self.family, 9, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            hero_text,
+            text=f"{_fmt_int(dead.get('dead'))} из {_fmt_int(dead.get('total'))} "
+            "выдач не использовались за 12 месяцев.",
+            background=CARD,
+            foreground=SUBTEXT1,
+            font=(self.family, 9),
+            wraplength=300,
+            justify="left",
+        ).pack(anchor="w", pady=(2, 0))
+
+        cards = tk.Frame(self.results_body, background=CARD)
+        cards.pack(fill="x")
+        for column in range(3):
+            cards.columnconfigure(column, weight=1, uniform="kpi")
 
         critical = sum(
             1
             for item in sod
-            if isinstance(item, dict) and str(item.get("severity", "")).lower() == "high"
+            if isinstance(item, dict)
+            and str(item.get("severity", "")).lower() == "high"
         )
         values = [
-            ("ПОКРЫТИЕ МОДЕЛИ РОЛЕЙ", _fmt_pct(rm.get("coverage")),
-             f"{_fmt_int(rm.get('role_count'))} ролей", SKY),
-            ("ИСКЛЮЧЕНИЯ ВНЕ РОЛЕЙ", _fmt_int(rm.get("exception_count")),
-             f"MDL-оценка {_fmt_int(rm.get('mdl_score'))}", AMBER),
-            ("К ОТЗЫВУ", _fmt_int(campaign.get("to_revoke")),
-             "не используются", ACCENT),
-            ("ПОДТВЕРДИТЬ У ВЛАДЕЛЬЦА", _fmt_int(campaign.get("to_confirm")),
-             "исключения вне ролей", VIOLET),
-            ("SoD-КОНФЛИКТЫ", _fmt_int(len(sod)),
-             f"критичных: {_fmt_int(critical)}", ACCENT),
-            ("РЕШЕНИЙ В КАМПАНИИ", _fmt_int(campaign.get("total_items")),
-             "отзыв, подтверждение, SoD", GREEN),
+            ("Покрытие ролей", _fmt_pct(roles.get("coverage")), SKY),
+            ("Исключения", _fmt_int(roles.get("exception_count")), PEACH),
+            ("К отзыву", _fmt_int(campaign.get("to_revoke")), RED),
+            ("Подтвердить", _fmt_int(campaign.get("to_confirm")), MAUVE),
+            ("Конфликты SoD", _fmt_int(len(sod)), MAROON),
+            ("Решений", _fmt_int(campaign.get("total_items")), TEAL),
         ]
-        for index, (label, value, note, color) in enumerate(values):
-            self._kpi_card(cards, index % 2, index // 2, label, value, note, color)
+        for index, (label, value, color) in enumerate(values):
+            self._kpi_tile(cards, index % 3, index // 3, label, value, color)
 
-        ttk.Label(
-            self.results,
-            text="НЕИСПОЛЬЗУЕМЫЕ ВЫДАЧИ ПО ОТДЕЛАМ",
-            style="Section.TLabel",
-        ).pack(anchor="w", padx=14, pady=(12, 2))
+        details = [
+            f"Ролей в модели: {_fmt_int(roles.get('role_count'))}",
+            f"MDL: {_fmt_int(roles.get('mdl_score'))}",
+            f"Критичных конфликтов SoD: {_fmt_int(critical)}",
+        ]
+        tk.Label(
+            self.results_body,
+            text=". ".join(details) + ".",
+            background=CARD,
+            foreground=SUBTEXT0,
+            font=(self.family, 8),
+        ).pack(anchor="w", pady=(2, 0))
+
+        tk.Label(
+            self.results_body,
+            text="Неиспользуемые выдачи по отделам",
+            background=CARD,
+            foreground=SUBTEXT0,
+            font=(self.family, 9, "bold"),
+        ).pack(anchor="w", pady=(6, 2))
         self.departments = [
             item
             for item in analysis.get("dead_by_department") or []
             if isinstance(item, dict)
         ]
         self.chart = tk.Canvas(
-            self.results,
-            height=190,
+            self.results_body,
+            height=135,
             background=CARD,
             highlightthickness=0,
             borderwidth=0,
         )
-        self.chart.pack(fill="x", expand=True, padx=14, pady=(0, 12))
+        self.chart.pack(fill="x")
         self.chart.bind("<Configure>", lambda _event: self._draw_chart())
+        self.results_scroll.bind_wheel()
+        self.results_body.update_idletasks()
+        self.results_scroll.refresh()
+        self.root.after_idle(self._draw_chart)
+        self.root.after_idle(self.results_scroll.refresh)
 
     def _draw_chart(self) -> None:
         canvas = getattr(self, "chart", None)
@@ -548,18 +898,22 @@ class AccessMinerApp:
         items = self.departments[:8]
         if not items:
             canvas.create_text(
-                8, 12, anchor="nw", fill=MUTED,
-                text="Нет данных по отделам.", font=(self._family(), 9),
+                8,
+                12,
+                anchor="nw",
+                fill=SUBTEXT0,
+                text="Нет данных по отделам.",
+                font=(self.family, 9),
             )
             return
 
         width = max(canvas.winfo_width(), 320)
-        label_w = 116
-        value_w = 78
-        row_h = max(18, min(24, int((canvas.winfo_height() - 10) / max(len(items), 1))))
-        track_x = label_w + 6
-        track_w = max(width - track_x - value_w - 10, 40)
-        family = self._family()
+        height = max(canvas.winfo_height(), 120)
+        label_w = 108
+        value_w = 56
+        row_h = max(16, min(23, int((height - 10) / max(len(items), 1))))
+        track_x = label_w + 8
+        track_w = max(width - track_x - value_w - 8, 40)
 
         for index, item in enumerate(items):
             try:
@@ -567,31 +921,264 @@ class AccessMinerApp:
             except (TypeError, ValueError):
                 rate = 0.0
             rate = max(0.0, min(1.0, rate))
-            y = 6 + index * row_h
+            y = 8 + index * row_h
             department = str(item.get("department") or "—")
-            if len(department) > 16:
-                department = department[:15] + "…"
+            if len(department) > 15:
+                department = department[:14] + "…"
             canvas.create_text(
-                0, y + row_h / 2, anchor="w", text=department, fill=INK,
-                font=(family, 9),
+                0,
+                y,
+                anchor="w",
+                text=department,
+                fill=TEXT,
+                font=(self.family, 9),
             )
-            canvas.create_rectangle(
-                track_x, y + row_h / 2 - 4, track_x + track_w, y + row_h / 2 + 4,
-                fill=TRACK, outline="",
+            canvas.create_line(
+                track_x,
+                y,
+                track_x + track_w,
+                y,
+                width=8,
+                capstyle="round",
+                fill=SURFACE1,
             )
             bar_w = track_w * rate
-            if bar_w > 0.5:
-                canvas.create_rectangle(
-                    track_x, y + row_h / 2 - 4, track_x + bar_w, y + row_h / 2 + 4,
-                    fill=ACCENT, outline="",
+            if bar_w > 1:
+                canvas.create_line(
+                    track_x,
+                    y,
+                    track_x + bar_w,
+                    y,
+                    width=8,
+                    capstyle="round",
+                    fill=PEACH,
                 )
             canvas.create_text(
-                width - 2, y + row_h / 2, anchor="e",
-                text=f"{rate * 100:.1f}%".replace(".", ","), fill=MUTED,
-                font=(family, 8),
+                width - 2,
+                y,
+                anchor="e",
+                text=f"{rate * 100:.1f}%".replace(".", ","),
+                fill=SUBTEXT0,
+                font=(self.family, 8),
             )
 
-    # --- открытие отчёта ---------------------------------------------------------
+    # --- окно «О программе» -----------------------------------------------------
+
+    def _show_about(self) -> None:
+        if self._about_window is not None and self._about_window.winfo_exists():
+            self._about_window.lift()
+            self._about_window.focus_force()
+            return
+
+        win = tk.Toplevel(self.root)
+        self._about_window = win
+        win.title("О программе")
+        win.configure(background=BG)
+        win.resizable(False, False)
+        win.transient(self.root)
+
+        width = 620
+        height = min(680, max(win.winfo_screenheight() - 48, 600))
+        screen_w = win.winfo_screenwidth()
+        screen_h = win.winfo_screenheight()
+        x = max((screen_w - width) // 2, 24)
+        y = max((screen_h - height) // 2, 24)
+        win.geometry(f"{width}x{height}+{x}+{y}")
+        win.protocol("WM_DELETE_WINDOW", self._close_about)
+        win.bind("<Escape>", lambda _event: self._close_about())
+
+        head = tk.Frame(win, background=CARD)
+        head.pack(fill="x")
+        head_inner = tk.Frame(head, background=CARD)
+        head_inner.pack(fill="x", padx=26, pady=20)
+
+        deco = add_memphis(head_inner, 190, 70)
+        deco.pack(side="right", padx=(10, 0))
+
+        brand = tk.Frame(head_inner, background=CARD)
+        brand.pack(side="left")
+        if self._logo_source is not None:
+            logo = self._logo_source.subsample(2, 2)
+            logo_label = tk.Label(
+                brand, image=logo, background=CARD, borderwidth=0
+            )
+            logo_label.image = logo  # type: ignore[attr-defined]
+            logo_label.pack(side="left", padx=(0, 12))
+        titles = tk.Frame(brand, background=CARD)
+        titles.pack(side="left")
+        tk.Label(
+            titles,
+            text="AccessMiner",
+            background=CARD,
+            foreground=TEXT,
+            font=(self.family, 22, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            titles,
+            text=f"учёт прав доступа, версия {__version__}",
+            background=CARD,
+            foreground=SUBTEXT1,
+            font=(self.family, 10),
+        ).pack(anchor="w")
+
+        stripe = tk.Frame(head, background=CARD)
+        stripe.pack(fill="x")
+        for color in (MAUVE, PEACH, TEAL, SKY):
+            tk.Frame(stripe, background=color, height=3).pack(
+                side="left", fill="x", expand=True
+            )
+
+        body = tk.Frame(win, background=BG)
+        body.pack(fill="both", expand=True, padx=26, pady=(18, 0))
+
+        self._about_section(
+            body,
+            "Что делает",
+            "Читает выгрузки из учётных систем и показывает, какие права "
+            "не используются, где нарушено разделение обязанностей и кто "
+            "получает больше прав, чем коллеги на той же должности.",
+        )
+
+        tk.Label(
+            body,
+            text="Как работает",
+            background=BG,
+            foreground=MAUVE,
+            font=(self.family, 10, "bold"),
+        ).pack(anchor="w", pady=(0, 6))
+        steps = [
+            (MAUVE, "Генерация синтетических данных или загрузка своих выгрузок."),
+            (PEACH, "Аналитика: неиспользуемые выдачи, отклонения от группы, SoD."),
+            (TEAL, "Поиск ролей, метрики модели и кампания подтверждения."),
+            (SKY, "Отчёт в HTML и PDF. Программа только читает данные."),
+        ]
+        for number, (color, text) in enumerate(steps, start=1):
+            row = tk.Frame(body, background=BG)
+            row.pack(anchor="w", fill="x", pady=2)
+            badge = tk.Canvas(
+                row,
+                width=20,
+                height=20,
+                background=BG,
+                highlightthickness=0,
+                borderwidth=0,
+            )
+            badge.pack(side="left")
+            badge.create_oval(1, 1, 19, 19, fill=color, outline="")
+            badge.create_text(
+                10,
+                10,
+                text=str(number),
+                fill=BASE,
+                font=(self.family, 8, "bold"),
+            )
+            tk.Label(
+                row,
+                text=text,
+                background=BG,
+                foreground=TEXT,
+                font=(self.family, 10),
+                anchor="w",
+            ).pack(side="left", padx=(8, 0))
+
+        pillow_note = (
+            "Pillow установлен, формы сглажены."
+            if theme.HAS_PILLOW
+            else "Pillow не найден, формы рисуются средствами tkinter."
+        )
+        self._about_section(
+            body,
+            "Стек",
+            "Python 3.11 или новее, SQLite, tkinter, Catppuccin Latte. "
+            + pillow_note
+            + " Отчёты собираются офлайн, без внешних ресурсов.",
+            pady_top=14,
+        )
+
+        tk.Label(
+            body,
+            text="Горячие клавиши",
+            background=BG,
+            foreground=MAUVE,
+            font=(self.family, 10, "bold"),
+        ).pack(anchor="w", pady=(0, 6))
+        for keys, description in (
+            ("Ctrl+Enter", "запустить анализ"),
+            ("F1", "открыть эту справку"),
+            ("Esc", "закрыть окно"),
+        ):
+            row = tk.Frame(body, background=BG)
+            row.pack(anchor="w", fill="x", pady=2)
+            tk.Label(
+                row,
+                text=keys,
+                background=CRUST,
+                foreground=TEXT,
+                font=(self.mono, 9),
+                padx=8,
+                pady=3,
+            ).pack(side="left")
+            tk.Label(
+                row,
+                text=description,
+                background=BG,
+                foreground=TEXT,
+                font=(self.family, 10),
+            ).pack(side="left", padx=(10, 0))
+
+        foot = tk.Frame(win, background=BG)
+        foot.pack(fill="x", padx=26, pady=16)
+        tk.Label(
+            foot,
+            text="Демонстрационный прототип. Данные синтетические.",
+            background=BG,
+            foreground=OVERLAY1,
+            font=(self.family, 9),
+        ).pack(side="left")
+        PillButton(
+            foot,
+            "Закрыть",
+            self._close_about,
+            variant="primary",
+            height=36,
+            padx=20,
+        ).pack(side="right")
+
+        win.grab_set()
+        win.focus_force()
+
+    def _about_section(
+        self, parent: tk.Frame, title: str, text: str, pady_top: int = 0
+    ) -> None:
+        tk.Label(
+            parent,
+            text=title,
+            background=BG,
+            foreground=MAUVE,
+            font=(self.family, 10, "bold"),
+        ).pack(anchor="w", pady=(pady_top, 4))
+        tk.Label(
+            parent,
+            text=text,
+            background=BG,
+            foreground=TEXT,
+            font=(self.family, 10),
+            justify="left",
+            wraplength=552,
+        ).pack(anchor="w", pady=(0, 14))
+
+    def _close_about(self) -> None:
+        win = self._about_window
+        if win is None:
+            return
+        try:
+            win.grab_release()
+        except tk.TclError:  # pragma: no cover
+            pass
+        win.destroy()
+        self._about_window = None
+
+    # --- открытие отчёта --------------------------------------------------------
 
     def _open(self, kind: str) -> None:
         if not self.paths:

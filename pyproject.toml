@@ -18,8 +18,9 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+ui = ["pillow>=10"]
 dev = ["ruff>=0.6", "mypy>=1.10"]
-build = ["pyinstaller>=6.5"]
+build = ["pyinstaller>=6.5", "pillow>=10"]
 
 [project.scripts]
 accessminer = "accessminer.cli:main"
