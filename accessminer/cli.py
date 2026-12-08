@@ -137,7 +137,7 @@ def run_analyze(
     """Анализ уже готовых данных (CSV или JSON): без генерации синтетики."""
     if not os.path.isdir(data_dir):
         raise FileNotFoundError(f"каталог с данными не найден: {data_dir}")
-    if not _has_input_files(data_dir, input_format):
+    if not has_input_files(data_dir, input_format):
         raise FileNotFoundError(
             f"в каталоге {data_dir} нет файлов AccessMiner (формат: {input_format})"
         )
@@ -158,7 +158,8 @@ def run_analyze(
     return _write_report(analysis, out_dir, db_path)
 
 
-def _has_input_files(data_dir: str, input_format: str) -> bool:
+def has_input_files(data_dir: str, input_format: str) -> bool:
+    """Есть ли в каталоге хотя бы один файл AccessMiner нужного формата."""
     for filename in CSV_FILES.values():
         if input_format in ("auto", "csv"):
             if os.path.exists(os.path.join(data_dir, filename)):

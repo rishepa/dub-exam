@@ -4,10 +4,11 @@
 
     python -m accessminer gui
 
-GUI — тонкая обёртка над той же цепочкой, что и CLI (`run_demo`):
-generate -> ingest -> analyze -> mine -> campaign -> report. Вся тяжёлая
-работа идёт в фоновом потоке, чтобы окно не зависало; прогресс и результат
-возвращаются в основной поток через очередь.
+GUI — тонкая обёртка над той же цепочкой, что и CLI. Два режима:
+демо-данные (`run_pipeline`, как `run_demo`) и своя выгрузка CSV/JSON
+(`run_analysis`, как `analyze`). Вся тяжёлая работа идёт в фоновом потоке,
+чтобы окно не зависало; прогресс и результат возвращаются в основной поток
+через очередь.
 
 Оформление: Catppuccin Latte, скруглённые карточки и кнопки. Pillow
 используется для сглаживания, если установлен; без него интерфейс
@@ -24,13 +25,13 @@ import tkinter as tk
 import traceback
 import webbrowser
 from collections.abc import Callable
-from tkinter import scrolledtext, ttk
+from tkinter import filedialog, scrolledtext, ttk
 from typing import Any
 
 from . import __version__
 from . import icon as app_icon
 from . import theme
-from .cli import DEFAULT_SEED, DEFAULT_USERS
+from .cli import DEFAULT_SEED, DEFAULT_USERS, has_input_files, load_mapping
 from .theme import (
     BASE,
     BG,
@@ -57,6 +58,10 @@ from .theme import (
 )
 
 FAST_USERS = 300
+
+DEMO_MODE = "demo"
+IMPORT_MODE = "import"
+INPUT_FORMATS = ("auto", "csv", "json")
 
 # --- пайплайн с прогрессом ----------------------------------------------------
 
@@ -106,6 +111,53 @@ def run_pipeline(
     return analysis, paths
 
 
+def run_analysis(
+    data_dir: str,
+    db_path: str,
+    out_dir: str,
+    *,
+    mapping_path: str | None,
+    input_format: str,
+    progress: ProgressFn,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Анализ собственной выгрузки: ingest -> analyze -> mine -> report."""
+    from . import report
+    from .cli import collect_analysis
+    from .ingest import ingest
+
+    os.makedirs(out_dir, exist_ok=True)
+    column_map = load_mapping(mapping_path) if mapping_path else None
+    if column_map:
+        progress(f"Маппинг колонок: {mapping_path}")
+
+    progress("Шаг 1 из 3. Загрузка выгрузки в SQLite")
+    ing = ingest(
+        data_dir,
+        db_path,
+        column_map=column_map,
+        input_format=input_format,
+    )
+    total_rows = sum(int(value) for value in ing["counts"].values())
+    filled = sum(1 for value in ing["counts"].values() if int(value) > 0)
+    progress(f"    таблиц с данными {filled}, строк {total_rows}")
+    if ing["foreign_key_violations"]:
+        progress(
+            "    предупреждение: нарушений внешних ключей "
+            f"{ing['foreign_key_violations']}"
+        )
+
+    progress("Шаг 2 из 3. Аналитика, роли и кампания подтверждения")
+    analysis = collect_analysis(
+        db_path,
+        data_dir=data_dir,
+        progress=progress,
+    )
+
+    progress("Шаг 3 из 3. Сборка отчёта")
+    paths = report.write_report(out_dir, analysis, db_path)
+    return analysis, paths
+
+
 # --- форматирование ------------------------------------------------------------
 
 def _fmt_int(value: Any) -> str:
@@ -140,6 +192,9 @@ class AccessMinerApp:
         self._started_at = 0.0
         self._preset_guard = False
         self._advanced_open = False
+        self._mode = DEMO_MODE
+        self._preset_key = "full"
+        self._auto_opened_advanced = False
 
         root.title("AccessMiner: учёт прав доступа")
         root.geometry("1120x800")
@@ -156,6 +211,8 @@ class AccessMinerApp:
         self.data_var = tk.StringVar(value="data")
         self.db_var = tk.StringVar(value="demo.db")
         self.out_var = tk.StringVar(value="reports")
+        self.mapping_var = tk.StringVar(value="")
+        self.format_var = tk.StringVar(value="auto")
 
         self._set_icon()
         self._build_style()
@@ -165,7 +222,7 @@ class AccessMinerApp:
         self._bind_keys()
 
         self.users_var.trace_add("write", self._on_users_changed)
-        self._select_preset("full")
+        self._set_mode(DEMO_MODE)
 
         self.root.after(100, self._poll)
 
@@ -195,6 +252,25 @@ class AccessMinerApp:
             thickness=8,
         )
         self.style = style
+        style.configure(
+            "Cat.TCombobox",
+            fieldbackground=CRUST,
+            background=SURFACE1,
+            foreground=TEXT,
+            arrowcolor=TEXT,
+            bordercolor=SURFACE1,
+            lightcolor=SURFACE1,
+            darkcolor=SURFACE1,
+            padding=6,
+        )
+        style.map(
+            "Cat.TCombobox",
+            fieldbackground=[("readonly", CRUST)],
+            foreground=[("readonly", TEXT)],
+            selectbackground=[("readonly", CRUST)],
+            selectforeground=[("readonly", TEXT)],
+            bordercolor=[("focus", MAUVE)],
+        )
 
     # --- шапка -----------------------------------------------------------------
 
@@ -295,10 +371,36 @@ class AccessMinerApp:
             font=(self.family, 13, "bold"),
         ).pack(side="left")
 
-        presets = tk.Frame(head, background=CARD)
-        presets.pack(side="left", padx=18)
+        modes = tk.Frame(head, background=CARD)
+        modes.pack(side="left", padx=(18, 0))
+        self.mode_demo_btn = PillButton(
+            modes,
+            "Демо-данные",
+            lambda: self._set_mode(DEMO_MODE),
+            variant="selected",
+            height=30,
+            padx=13,
+            font_size=9,
+        )
+        self.mode_demo_btn.pack(side="left", padx=(0, 6))
+        self.mode_import_btn = PillButton(
+            modes,
+            "Своя выгрузка",
+            lambda: self._set_mode(IMPORT_MODE),
+            variant="secondary",
+            height=30,
+            padx=13,
+            font_size=9,
+        )
+        self.mode_import_btn.pack(side="left")
+
+        self.presets = tk.Frame(head, background=CARD)
+        self.presets.pack(side="left", padx=18)
+        tk.Frame(self.presets, background=SURFACE1, width=1, height=22).pack(
+            side="left", padx=(0, 12)
+        )
         self.preset_fast = PillButton(
-            presets,
+            self.presets,
             "Быстрый тест",
             lambda: self._apply_preset(FAST_USERS, "fast"),
             variant="secondary",
@@ -308,7 +410,7 @@ class AccessMinerApp:
         )
         self.preset_fast.pack(side="left", padx=(0, 6))
         self.preset_full = PillButton(
-            presets,
+            self.presets,
             "Полный прогон",
             lambda: self._apply_preset(DEFAULT_USERS, "full"),
             variant="secondary",
@@ -373,46 +475,157 @@ class AccessMinerApp:
         self._build_advanced(self.advanced)
 
     def _build_advanced(self, parent: tk.Frame) -> None:
-        for column in range(3):
-            parent.columnconfigure(column, weight=1)
+        self.demo_fields = tk.Frame(parent, background=CARD)
+        self.import_fields = tk.Frame(parent, background=CARD)
+        for group in (self.demo_fields, self.import_fields):
+            for column in range(3):
+                group.columnconfigure(column, weight=1, uniform="params")
 
-        fields = [
-            ("Seed", self.seed_var, 0, 0),
-            ("Сотрудников", self.users_var, 0, 1),
-            ("Каталог данных", self.data_var, 0, 2),
-            ("Файл базы", self.db_var, 1, 0),
-            ("Каталог отчётов", self.out_var, 1, 1),
-        ]
-        for label, var, row, column in fields:
-            cell = tk.Frame(parent, background=CARD)
-            cell.grid(
-                row=row,
-                column=column,
-                sticky="ew",
-                padx=(0 if column == 0 else 14, 0),
-                pady=(0, 10),
-            )
-            tk.Label(
-                cell,
-                text=label,
-                background=CARD,
-                foreground=SUBTEXT0,
-                font=(self.family, 9, "bold"),
-            ).pack(anchor="w", pady=(0, 4))
-            tk.Entry(
-                cell,
-                textvariable=var,
-                background=CRUST,
-                foreground=TEXT,
-                insertbackground=TEXT,
-                disabledbackground=CRUST,
-                relief="flat",
-                borderwidth=0,
-                highlightthickness=1,
-                highlightbackground=SURFACE1,
-                highlightcolor=MAUVE,
-                font=(self.family, 10),
-            ).pack(fill="x", ipady=6, ipadx=8)
+        self._field_cell(self.demo_fields, "Seed", self.seed_var, 0, 0)
+        self._field_cell(self.demo_fields, "Сотрудников", self.users_var, 0, 1)
+        self._field_cell(
+            self.demo_fields,
+            "Каталог данных",
+            self.data_var,
+            0,
+            2,
+            browse=lambda: self._browse_dir(self.data_var, "Каталог данных"),
+        )
+        self._field_cell(self.demo_fields, "Файл базы", self.db_var, 1, 0)
+        self._field_cell(
+            self.demo_fields,
+            "Каталог отчётов",
+            self.out_var,
+            1,
+            1,
+            browse=lambda: self._browse_dir(self.out_var, "Каталог отчётов"),
+        )
+
+        self._field_cell(
+            self.import_fields,
+            "Каталог с выгрузкой",
+            self.data_var,
+            0,
+            0,
+            browse=lambda: self._browse_dir(
+                self.data_var, "Каталог с выгрузкой"
+            ),
+        )
+        self._field_cell(self.import_fields, "Файл базы", self.db_var, 0, 1)
+        self._field_cell(
+            self.import_fields,
+            "Каталог отчётов",
+            self.out_var,
+            0,
+            2,
+            browse=lambda: self._browse_dir(self.out_var, "Каталог отчётов"),
+        )
+        self._field_cell(
+            self.import_fields,
+            "Маппинг колонок (JSON)",
+            self.mapping_var,
+            1,
+            0,
+            browse=self._browse_mapping,
+        )
+        self._format_cell(self.import_fields, 1, 1)
+
+        self.demo_fields.pack(fill="x")
+
+    def _cell_shell(
+        self, parent: tk.Frame, label: str, row: int, column: int
+    ) -> tk.Frame:
+        cell = tk.Frame(parent, background=CARD)
+        cell.grid(
+            row=row,
+            column=column,
+            sticky="ew",
+            padx=(0 if column == 0 else 14, 0),
+            pady=(0, 10),
+        )
+        tk.Label(
+            cell,
+            text=label,
+            background=CARD,
+            foreground=SUBTEXT0,
+            font=(self.family, 9, "bold"),
+        ).pack(anchor="w", pady=(0, 4))
+        line = tk.Frame(cell, background=CARD)
+        line.pack(fill="x")
+        return line
+
+    def _field_cell(
+        self,
+        parent: tk.Frame,
+        label: str,
+        var: tk.StringVar,
+        row: int,
+        column: int,
+        *,
+        browse: Callable[[], None] | None = None,
+    ) -> None:
+        line = self._cell_shell(parent, label, row, column)
+        entry = tk.Entry(
+            line,
+            textvariable=var,
+            background=CRUST,
+            foreground=TEXT,
+            insertbackground=TEXT,
+            disabledbackground=CRUST,
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=SURFACE1,
+            highlightcolor=MAUVE,
+            font=(self.family, 10),
+        )
+        entry.pack(side="left", fill="x", expand=True, ipady=6, ipadx=8)
+        if browse is not None:
+            PillButton(
+                line,
+                "Обзор",
+                browse,
+                variant="ghost",
+                height=30,
+                padx=8,
+                font_size=8,
+            ).pack(side="left", padx=(6, 0))
+
+    def _format_cell(self, parent: tk.Frame, row: int, column: int) -> None:
+        line = self._cell_shell(parent, "Формат входа", row, column)
+        combo = ttk.Combobox(
+            line,
+            textvariable=self.format_var,
+            values=INPUT_FORMATS,
+            state="readonly",
+            style="Cat.TCombobox",
+            font=(self.family, 10),
+        )
+        combo.pack(side="left", fill="x", expand=True)
+
+    def _browse_dir(self, var: tk.StringVar, title: str) -> None:
+        initial = str(var.get()).strip()
+        if not os.path.isdir(initial):
+            initial = os.getcwd()
+        path = filedialog.askdirectory(
+            parent=self.root,
+            title=title,
+            initialdir=initial,
+            mustexist=False,
+        )
+        if path:
+            var.set(path)
+
+    def _browse_mapping(self) -> None:
+        initial = str(self.mapping_var.get()).strip()
+        path = filedialog.askopenfilename(
+            parent=self.root,
+            title="Файл маппинга колонок",
+            initialdir=os.path.dirname(initial) if initial else os.getcwd(),
+            filetypes=[("JSON", "*.json"), ("Все файлы", "*")],
+        )
+        if path:
+            self.mapping_var.set(path)
 
     def _build_log(self, body: tk.Frame) -> None:
         card = Card(body, padding=16)
@@ -508,13 +721,14 @@ class AccessMinerApp:
     def _build_footer(self) -> None:
         footer = tk.Frame(self.root, background=BG)
         footer.grid(row=2, column=0, sticky="ew", padx=24, pady=(0, 12))
-        tk.Label(
+        self.footer_hint = tk.Label(
             footer,
             text="Данные синтетические. Программа только читает выгрузки.",
             background=BG,
             foreground=OVERLAY1,
             font=(self.family, 9),
-        ).pack(side="left")
+        )
+        self.footer_hint.pack(side="left")
         tk.Label(
             footer,
             text="Ctrl+Enter: запуск, F1: справка",
@@ -548,6 +762,7 @@ class AccessMinerApp:
         self._select_preset(key)
 
     def _select_preset(self, key: str | None) -> None:
+        self._preset_key = key
         hints = {
             "fast": "300 сотрудников. Небольшой набор для быстрой проверки.",
             "full": "2 500 сотрудников, 12 систем. Полный набор данных и отчётов.",
@@ -562,10 +777,53 @@ class AccessMinerApp:
         else:
             self.preset_fast.set_variant("secondary")
             self.preset_full.set_variant("secondary")
-        self.preset_hint.configure(text=hints[key])
+        if self._mode == DEMO_MODE:
+            self.preset_hint.configure(text=hints[key])
+
+    def _set_mode(self, mode: str) -> None:
+        if mode not in (DEMO_MODE, IMPORT_MODE):
+            return
+        if self.running and mode != self._mode:
+            return
+        self._mode = mode
+
+        if mode == DEMO_MODE:
+            self.mode_demo_btn.set_variant("selected")
+            self.mode_import_btn.set_variant("secondary")
+            self.presets.pack(side="left", padx=18)
+            self.demo_fields.pack(fill="x")
+            self.import_fields.pack_forget()
+            if str(self.db_var.get()).strip() == "company.db":
+                self.db_var.set("demo.db")
+            self.footer_hint.configure(
+                text="Данные синтетические. Программа только читает выгрузки."
+            )
+            self._select_preset(self._preset_key)
+        else:
+            self.mode_demo_btn.set_variant("secondary")
+            self.mode_import_btn.set_variant("selected")
+            self.presets.pack_forget()
+            self.demo_fields.pack_forget()
+            self.import_fields.pack(fill="x")
+            if str(self.db_var.get()).strip() == "demo.db":
+                self.db_var.set("company.db")
+            self.preset_hint.configure(
+                text="Читает CSV или JSON из выбранного каталога. Маппинг нужен, "
+                "если колонки названы иначе."
+            )
+            self.footer_hint.configure(
+                text="Своя выгрузка. Программа только читает файлы."
+            )
+            if not self._advanced_open:
+                self._toggle_advanced()
+                self._auto_opened_advanced = True
+
+        if not self.running:
+            self.status_var.set("Готов к запуску")
 
     def _toggle_advanced(self) -> None:
         self._advanced_open = not self._advanced_open
+        self._auto_opened_advanced = False
         if self._advanced_open:
             self.advanced.pack(fill="x", pady=(14, 0))
             self.advanced_btn.set_text("Свернуть параметры")
@@ -592,10 +850,42 @@ class AccessMinerApp:
     def _start(self) -> None:
         if self.running:
             return
+
+        seed = self._read_int(self.seed_var, DEFAULT_SEED)
+        users = self._read_int(self.users_var, DEFAULT_USERS)
+        data_dir = str(self.data_var.get()).strip() or "data"
+        db_path = str(self.db_var.get()).strip() or "demo.db"
+        out_dir = str(self.out_var.get()).strip() or "reports"
+        mapping = str(self.mapping_var.get()).strip()
+        input_format = str(self.format_var.get()).strip() or "auto"
+        mode = self._mode
+
+        if mode == IMPORT_MODE:
+            if not os.path.isdir(data_dir):
+                self._refuse(f"Каталог с выгрузкой не найден: {data_dir}")
+                return
+            if not has_input_files(data_dir, input_format):
+                self._refuse(
+                    f"В каталоге {data_dir} нет файлов AccessMiner "
+                    f"(формат: {input_format})."
+                )
+                return
+            if mapping and not os.path.isfile(mapping):
+                self._refuse(f"Файл маппинга не найден: {mapping}")
+                return
+            if mapping:
+                try:
+                    load_mapping(mapping)
+                except (OSError, ValueError) as exc:
+                    self._refuse(f"Не удалось прочитать маппинг: {exc}")
+                    return
+
         self.running = True
         self._started_at = time.monotonic()
         self.run_btn.set_state("disabled")
         self.run_btn.set_text("Идёт анализ")
+        self.mode_demo_btn.set_state("disabled")
+        self.mode_import_btn.set_state("disabled")
         self.status_var.set("Идёт анализ")
         if not self.progress.winfo_ismapped():
             self.progress.pack(side="right")
@@ -608,30 +898,53 @@ class AccessMinerApp:
         self.pdf_btn.set_state("disabled")
         self.html_btn.set_state("disabled")
 
-        seed = self._read_int(self.seed_var, DEFAULT_SEED)
-        users = self._read_int(self.users_var, DEFAULT_USERS)
-        data_dir = str(self.data_var.get()).strip() or "data"
-        db_path = str(self.db_var.get()).strip() or "demo.db"
-        out_dir = str(self.out_var.get()).strip() or "reports"
-
-        self._log(f"Seed {seed}, сотрудников {users}.")
-        self._log(f"Данные: {data_dir}, база: {db_path}, отчёты: {out_dir}.")
+        if mode == DEMO_MODE:
+            self._log(f"Seed {seed}, сотрудников {users}.")
+            self._log(
+                f"Данные: {data_dir}, база: {db_path}, отчёты: {out_dir}."
+            )
+        else:
+            self._log(f"Своя выгрузка: {data_dir}. Формат: {input_format}.")
+            self._log(
+                f"Маппинг: {mapping or 'не задан'}. База: {db_path}, "
+                f"отчёты: {out_dir}."
+            )
 
         def worker() -> None:
             try:
-                analysis, paths = run_pipeline(
-                    data_dir,
-                    db_path,
-                    out_dir,
-                    seed,
-                    users,
-                    progress=lambda text: self.queue.put(("log", text)),
-                )
+                if mode == DEMO_MODE:
+                    analysis, paths = run_pipeline(
+                        data_dir,
+                        db_path,
+                        out_dir,
+                        seed,
+                        users,
+                        progress=lambda text: self.queue.put(("log", text)),
+                    )
+                else:
+                    analysis, paths = run_analysis(
+                        data_dir,
+                        db_path,
+                        out_dir,
+                        mapping_path=mapping or None,
+                        input_format=input_format,
+                        progress=lambda text: self.queue.put(("log", text)),
+                    )
                 self.queue.put(("done", (analysis, paths)))
             except Exception:  # noqa: BLE001 — показать пользователю в журнале
                 self.queue.put(("error", traceback.format_exc()))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _refuse(self, message: str) -> None:
+        """Понятная ошибка до запуска: без трассировки."""
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
+        self._log("Ошибка: " + message)
+        self.status_var.set("Проверьте параметры запуска")
+        self.pdf_btn.set_state("disabled")
+        self.html_btn.set_state("disabled")
 
     def _poll(self) -> None:
         try:
@@ -661,9 +974,14 @@ class AccessMinerApp:
         self.progress.configure(mode="determinate", value=100)
         self.run_btn.set_state("normal")
         self.run_btn.set_text("Запустить анализ")
+        self.mode_demo_btn.set_state("normal")
+        self.mode_import_btn.set_state("normal")
         self.status_var.set(f"Готово за {seconds}")
         self.html_btn.set_state("normal")
         self.pdf_btn.set_state("normal")
+        if self._auto_opened_advanced and self._advanced_open:
+            self._toggle_advanced()
+            self.root.after_idle(self.results_scroll.refresh)
 
     def _on_error(self, tb: str) -> None:
         self._log("Ошибка:\n" + tb)
@@ -673,6 +991,8 @@ class AccessMinerApp:
         self.progress.pack_forget()
         self.run_btn.set_state("normal")
         self.run_btn.set_text("Запустить анализ")
+        self.mode_demo_btn.set_state("normal")
+        self.mode_import_btn.set_state("normal")
         self.status_var.set("Ошибка. Подробности в журнале.")
         self.pdf_btn.set_state("disabled")
         self.html_btn.set_state("disabled")

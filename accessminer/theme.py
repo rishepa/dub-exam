@@ -400,9 +400,9 @@ _VARIANTS: dict[str, dict[str, Any]] = {
         "outline": None,
     },
     "selected": {
-        "fill": blend(MAUVE, BASE, 0.18),
-        "text": MAUVE,
-        "hover": blend(MAUVE, BASE, 0.26),
+        "fill": MAUVE,
+        "text": BASE,
+        "hover": shade(MAUVE, 0.88),
         "disabled_fill": SURFACE0,
         "disabled_text": OVERLAY1,
         "outline": None,
