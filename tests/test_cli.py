@@ -66,6 +66,18 @@ class CliTest(unittest.TestCase):
         with open(os.path.join(data_dir, "users.csv"), encoding="utf-8") as fh:
             self.assertEqual(sum(1 for _ in fh) - 1, 60)
 
+    def test_generate_scenario_defaults(self) -> None:
+        data_dir = os.path.join(self.tmp, "clean")
+        code, output, _ = self.run_cli(
+            ["generate", "--scenario", "clean", "--data-dir", data_dir]
+        )
+        self.assertEqual(code, 0)
+        payload = json.loads(output)
+        self.assertEqual(payload["scenario"], "clean")
+        self.assertEqual(payload["num_users"], 120)
+        self.assertEqual(payload["num_roles"], 25)
+        self.assertEqual(payload["dead_access_rate"], 0.0)
+
     def test_demo_respects_seed_and_users(self) -> None:
         code, output, _ = self.run_cli(
             [

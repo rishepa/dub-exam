@@ -49,9 +49,22 @@ python -m accessminer           # справка
 --min-users N                минимум пользователей у роли (по умолчанию 10)
 ```
 
-Опции `demo`: `--seed`, `--users`.
+Опции `demo`: `--seed`, `--users`, `--scenario {demo,clean,dead,sod}`.
 
 Опции `analyze`: `--mapping FILE`, `--input-format {auto,csv,json}`.
+
+## Тестовые сценарии
+
+Три дополнительных набора для проверок:
+
+```bash
+make scenarios
+python -m accessminer analyze --data-dir data/scenarios/dead --db dead.db --out-dir reports/dead
+```
+
+`clean` — без мёртвых выдач и SoD, `dead` — 85% выдач без использования,
+`sod` — девять конфликтов разделения обязанностей. Подробности и таблица
+сюжетов в `README.md`.
 
 ## Свои данные в интерфейсе
 

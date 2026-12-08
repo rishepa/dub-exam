@@ -1,4 +1,4 @@
-.PHONY: demo analyze dataset gui test clean
+.PHONY: demo analyze dataset gui test clean scenarios scenario-clean scenario-dead scenario-sod
 
 # На Windows обычно python, на Unix — python3. Переопределяется: make PY=...
 ifeq ($(OS),Windows_NT)
@@ -15,6 +15,17 @@ analyze:
 
 dataset:
 	$(PY) -m accessminer generate
+
+scenarios: scenario-clean scenario-dead scenario-sod
+
+scenario-clean:
+	$(PY) -m accessminer generate --scenario clean --data-dir data/scenarios/clean
+
+scenario-dead:
+	$(PY) -m accessminer generate --scenario dead --data-dir data/scenarios/dead
+
+scenario-sod:
+	$(PY) -m accessminer generate --scenario sod --data-dir data/scenarios/sod
 
 gui:
 	$(PY) -m accessminer gui

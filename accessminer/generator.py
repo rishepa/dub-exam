@@ -15,7 +15,96 @@ from typing import Any
 from .model import CSV_FILES, TABLES
 
 
-def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dict[str, Any]:
+# Наборы данных для разных проверок. Профиль меняет только сюжеты и масштаб:
+# системы и справочник прав общие, поэтому отчёты сопоставимы между наборами.
+SCENARIOS: dict[str, dict[str, Any]] = {
+    "demo": {
+        "label": "Полный демо-набор",
+        "description": "Все сюжеты из SPEC.md: мёртвые выдачи, SoD, роли-близнецы, уволенные.",
+        "users": 2500,
+        "dead_rate": 0.40,
+        "terminated": 50,
+        "active_terminated": 10,
+        "role_target": 2800,
+        "twin_variants": 8,
+        "sod_per_pair": 1,
+        "outlier_rights": 31,
+        "thirteen_users": 2,
+        "noise_max": 3,
+        "exception_count": 7,
+        "exception_issues": True,
+        "activity_choices": (0.05, 0.15, 0.30, 0.50, 0.70, 0.90),
+    },
+    "clean": {
+        "label": "Чистый старт",
+        "description": (
+            "Нет мёртвых выдач, конфликтов SoD, уволенных с активными "
+            "учётками и отклонений от группы."
+        ),
+        "users": 120,
+        "dead_rate": 0.0,
+        "terminated": 0,
+        "active_terminated": 0,
+        "role_target": 25,
+        "twin_variants": 1,
+        "sod_per_pair": 0,
+        "outlier_rights": 0,
+        "thirteen_users": 0,
+        "noise_max": 0,
+        "exception_count": 3,
+        "exception_issues": False,
+        "activity_choices": (0.85, 0.95),
+    },
+    "dead": {
+        "label": "Мёртвые права",
+        "description": (
+            "85% выдач без использования, уволенные сотрудники с активными "
+            "учётками, роли-близнецы."
+        ),
+        "users": 300,
+        "dead_rate": 0.85,
+        "terminated": 80,
+        "active_terminated": 25,
+        "role_target": 1500,
+        "twin_variants": 8,
+        "sod_per_pair": 1,
+        "outlier_rights": 31,
+        "thirteen_users": 2,
+        "noise_max": 3,
+        "exception_count": 12,
+        "exception_issues": True,
+        "activity_choices": (0.02, 0.05, 0.10),
+    },
+    "sod": {
+        "label": "Конфликты SoD",
+        "description": (
+            "Девять нарушений разделения обязанностей, выбивающийся "
+            "бухгалтер и расширенные наборы прав."
+        ),
+        "users": 200,
+        "dead_rate": 0.25,
+        "terminated": 12,
+        "active_terminated": 4,
+        "role_target": 800,
+        "twin_variants": 3,
+        "sod_per_pair": 3,
+        "outlier_rights": 41,
+        "thirteen_users": 4,
+        "noise_max": 3,
+        "exception_count": 10,
+        "exception_issues": True,
+        "activity_choices": (0.05, 0.15, 0.30, 0.50, 0.70, 0.90),
+    },
+}
+
+
+def generate(
+    directory: str,
+    seed: int = 20261204,
+    num_users: int | None = None,
+    *,
+    scenario: str = "demo",
+) -> dict[str, Any]:
     """Сгенерировать полный датасет в `directory` и вернуть summary.
 
     Summary должен содержать как минимум ключи:
@@ -24,7 +113,15 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
       dead_access_rate (float 0..1), outlier (dict с информацией о выбивающемся сотруднике).
 
     Заложенные сюжеты и целевые числа — в SPEC.md. Реализовать ВСЕ.
+    `scenario` выбирает профиль из SCENARIOS: demo, clean, dead, sod.
     """
+    if scenario not in SCENARIOS:
+        raise ValueError(
+            f"неизвестный сценарий: {scenario}; допустимо {sorted(SCENARIOS)}"
+        )
+    profile = SCENARIOS[scenario]
+    if num_users is None:
+        num_users = int(profile["users"])
     rng = random.Random(seed)
     os.makedirs(directory, exist_ok=True)
     if num_users < 0:
@@ -390,11 +487,14 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
 
     user_by_id: dict[int, list[Any]] = {u[0]: u for u in users}
 
-    # ~50 уволенных — только среди не-бухгалтерии (чтобы сюжет 34 сохранялся).
+    # Уволенные — только среди не-бухгалтерии (чтобы сюжет 34 сохранялся).
     non_accounting_ids = [
         u[0] for u in users if u[2] != "Бухгалтерия"
     ]
-    terminated_count = 50 if len(non_accounting_ids) >= 50 else 0
+    terminated_target = int(profile["terminated"])
+    terminated_count = (
+        terminated_target if len(non_accounting_ids) >= terminated_target else 0
+    )
     terminated_ids = set(rng.sample(non_accounting_ids, terminated_count)) if terminated_count else set()
     for uid in terminated_ids:
         user_by_id[uid][6] = "terminated"
@@ -413,12 +513,20 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
             else:
                 user_by_id[uid][5] = None
 
-    # У ~10 уволенных одна учётка остаётся активной (всего 10 активных учёток).
+    # У части уволенных одна учётка остаётся активной.
     special_active_terminated = set(
-        rng.sample(sorted(terminated_ids), min(10, len(terminated_ids)))
+        rng.sample(
+            sorted(terminated_ids),
+            min(int(profile["active_terminated"]), len(terminated_ids)),
+        )
     ) if terminated_ids else set()
 
-    # --- SoD-нарушители (ровно 3, по одному на пару) ------------------------
+    # --- SoD-нарушители -----------------------------------------------------
+    sod_pairs = [
+        (("Финансы", "Снабжение"), ("SAP_VENDOR_CREATE", "BANK_PAY_APPROVE"), True),
+        (("ИТ", "Безопасность"), ("AD_USER_CREATE", "AD_PASS_RESET"), False),
+        (("ИТ", "Безопасность", "Производство"), ("JIRA_ADMIN", "JIRA_BILLING"), False),
+    ]
     used_violators: set[int] = set()
 
     def pick_active(dept: str, exclude: set[int], junior: bool = False) -> int | None:
@@ -433,40 +541,30 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
             return uid
         return None
 
-    v_fin = pick_active("Финансы", used_violators, junior=True) or pick_active("Финансы", used_violators)
-    if v_fin is None:
-        v_fin = pick_active("Снабжение", used_violators)
-    if v_fin is not None:
-        used_violators.add(v_fin)
-
-    v_it1 = pick_active("ИТ", used_violators)
-    if v_it1 is None:
-        v_it1 = pick_active("Безопасность", used_violators)
-    if v_it1 is not None:
-        used_violators.add(v_it1)
-
-    v_it2 = pick_active("ИТ", used_violators)
-    if v_it2 is None:
-        v_it2 = pick_active("Безопасность", used_violators)
-    if v_it2 is None:
-        v_it2 = pick_active("Производство", used_violators)
+    def pick_violator(
+        departments: tuple[str, ...], junior_first: bool, index: int
+    ) -> int | None:
+        if index == 0 and junior_first:
+            found = pick_active(departments[0], used_violators, junior=True)
+            if found is not None:
+                return found
+        found = pick_active(departments[0], used_violators)
+        if found is not None:
+            return found
+        for dept in departments[1:]:
+            found = pick_active(dept, used_violators)
+            if found is not None:
+                return found
+        return None
 
     extra_by_uid: dict[int, list[int]] = {}
-    if v_fin is not None:
-        extra_by_uid[v_fin] = [
-            ent_id_by_code["SAP_VENDOR_CREATE"],
-            ent_id_by_code["BANK_PAY_APPROVE"],
-        ]
-    if v_it1 is not None:
-        extra_by_uid[v_it1] = [
-            ent_id_by_code["AD_USER_CREATE"],
-            ent_id_by_code["AD_PASS_RESET"],
-        ]
-    if v_it2 is not None:
-        extra_by_uid[v_it2] = [
-            ent_id_by_code["JIRA_ADMIN"],
-            ent_id_by_code["JIRA_BILLING"],
-        ]
+    for departments, codes, junior_first in sod_pairs:
+        for index in range(int(profile["sod_per_pair"])):
+            uid = pick_violator(departments, junior_first, index)
+            if uid is None:
+                break
+            used_violators.add(uid)
+            extra_by_uid[uid] = [ent_id_by_code[code] for code in codes]
 
     required_systems_by_uid: dict[int, set[int]] = {}
     for uid, eids in extra_by_uid.items():
@@ -516,14 +614,22 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
     thirteen_uids: set[int] = set()
     thirteen_extra: dict[int, int] = {}
 
-    if accounting_uids:
+    if accounting_uids and int(profile["outlier_rights"]) > 0:
         outlier_uid = rng.choice(accounting_uids)
         thirteen_pool = [uid for uid in accounting_uids if uid != outlier_uid]
-        thirteen_uids = set(rng.sample(thirteen_pool, min(2, len(thirteen_pool))))
+        thirteen_uids = set(
+            rng.sample(
+                thirteen_pool,
+                min(int(profile["thirteen_users"]), len(thirteen_pool)),
+            )
+        )
         picks = rng.sample(extra_candidates, min(len(thirteen_uids), len(extra_candidates)))
         for uid, eid in zip(sorted(thirteen_uids), picks, strict=True):
             thirteen_extra[uid] = eid
-        outlier_rights = rng.sample(accounting_pool, min(31, len(accounting_pool)))
+        outlier_rights = rng.sample(
+            accounting_pool,
+            min(int(profile["outlier_rights"]), len(accounting_pool)),
+        )
 
     # --- Shared (department, title) templates ------------------------------
     # Общий набор прав для каждой группы «отдел + должность»: именно это даёт
@@ -560,7 +666,7 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
             base = group_base[(dept, title)]
             base_set = set(base)
             remaining_pool = [eid for eid in pool if eid not in base_set]
-            noise_n = min(rng.randint(0, 3), len(remaining_pool))
+            noise_n = min(rng.randint(0, int(profile["noise_max"])), len(remaining_pool))
             noise = rng.sample(remaining_pool, noise_n) if noise_n else []
             chosen = list(base) + list(noise)
 
@@ -589,7 +695,7 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
 
     # --- Dead access: ровно ~40% назначений без usage events ---------------
     total_assignments = len(assignments)
-    dead_target = int(round(total_assignments * 0.40))
+    dead_target = int(round(total_assignments * float(profile["dead_rate"])))
     dead_indices = set(rng.sample(range(total_assignments), dead_target)) if total_assignments else set()
 
     MONTHS = ["2025-12"] + [f"2026-{m:02d}" for m in range(1, 12)]
@@ -600,7 +706,7 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
             continue
         account_id = row[1]
         entitlement_id = row[2]
-        activity = rng.choice([0.05, 0.15, 0.30, 0.50, 0.70, 0.90])
+        activity = rng.choice(tuple(profile["activity_choices"]))
         month_counts: list[int] = []
         for _month in MONTHS:
             if rng.random() < activity:
@@ -635,7 +741,7 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
         rid = len(roles) + 1
         roles.append([rid, f"ROLE_{code}_BASE", f"Базовая роль отдела {dept}", owner])
         base_role_by_dept[dept] = rid
-        for n in range(2, 10):
+        for n in range(2, 2 + int(profile["twin_variants"])):
             roles.append([
                 len(roles) + 1,
                 f"ROLE_{code}_BASE_{n}",
@@ -659,7 +765,7 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
 
     legacy_index = 0
     legacy_counters: dict[str, int] = {dept: 0 for dept in DEPT_NAMES}
-    while len(roles) < 2800:
+    while len(roles) < int(profile["role_target"]):
         dept = DEPT_NAMES[legacy_index % len(DEPT_NAMES)]
         legacy_counters[dept] += 1
         owners = active_by_dept[dept] or dept_user_ids[dept]
@@ -696,7 +802,8 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
         "Запрос бизнеса",
     ]
     if active_user_ids:
-        exc_users = rng.sample(active_user_ids, min(7, len(active_user_ids)))
+        exc_count = min(int(profile["exception_count"]), len(active_user_ids))
+        exc_users = rng.sample(active_user_ids, exc_count)
         for uid in exc_users:
             manager_id = user_by_id[uid][5]
             owner = manager_id if manager_id is not None else rng.choice(active_user_ids)
@@ -710,17 +817,19 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
             ])
 
     # Сюжеты для гигиены исключений: два просроченных и одно без владельца.
-    if len(exceptions) >= 3:
+    if profile["exception_issues"] and len(exceptions) >= 3:
         exceptions[0][5] = "2026-09-30"
         exceptions[1][5] = "2026-06-30"
         exceptions[2][3] = None
 
     # --- SoD rules ----------------------------------------------------------
-    sod_rules: list[list[Any]] = [
-        [1, ent_id_by_code["SAP_VENDOR_CREATE"], ent_id_by_code["BANK_PAY_APPROVE"], "high"],
-        [2, ent_id_by_code["AD_USER_CREATE"], ent_id_by_code["AD_PASS_RESET"], "high"],
-        [3, ent_id_by_code["JIRA_ADMIN"], ent_id_by_code["JIRA_BILLING"], "medium"],
-    ]
+    sod_rules: list[list[Any]] = []
+    if int(profile["sod_per_pair"]) > 0:
+        sod_rules = [
+            [1, ent_id_by_code["SAP_VENDOR_CREATE"], ent_id_by_code["BANK_PAY_APPROVE"], "high"],
+            [2, ent_id_by_code["AD_USER_CREATE"], ent_id_by_code["AD_PASS_RESET"], "high"],
+            [3, ent_id_by_code["JIRA_ADMIN"], ent_id_by_code["JIRA_BILLING"], "medium"],
+        ]
 
     # --- Reviews ------------------------------------------------------------
     security_users = active_by_dept.get("Безопасность") or active_user_ids
@@ -762,13 +871,15 @@ def generate(directory: str, seed: int = 20261204, num_users: int = 2500) -> dic
             "user_name": outlier_user[1],
             "department": "Бухгалтерия",
             "title": outlier_user[3],
-            "rights": 31,
+            "rights": len(outlier_rights),
             "group_median": 12,
             "group_size": len(accounting_uids),
         }
 
     counts = {table: len(rows) for table, rows in table_rows.items()}
     return {
+        "scenario": scenario,
+        "scenario_label": profile["label"],
         "counts": counts,
         "num_users": len(users),
         "num_systems": len(systems),

@@ -18,7 +18,7 @@ from typing import Any
 
 from . import __version__, analytics, miner, report, review
 from .db import connect, json_path_for
-from .generator import dataset_hash, generate
+from .generator import SCENARIOS, dataset_hash, generate
 from .ingest import ingest, quality_report
 from .model import CSV_FILES
 
@@ -102,13 +102,14 @@ def run_demo(
     seed: int,
     num_users: int,
     *,
+    scenario: str = "demo",
     cost_per_entitlement: float = 0.0,
     min_support: int = DEFAULT_MIN_SUPPORT,
     min_role_size: int = DEFAULT_MIN_ROLE_SIZE,
     min_users: int = DEFAULT_MIN_USERS,
 ) -> dict[str, Any]:
     os.makedirs(data_dir, exist_ok=True)
-    gen = generate(data_dir, seed=seed, num_users=num_users)
+    gen = generate(data_dir, seed=seed, num_users=num_users, scenario=scenario)
     ingest(data_dir, db_path)
     analysis = collect_analysis(
         db_path,
@@ -274,12 +275,34 @@ def main(argv: list[str] | None = None) -> int:
     )
     _add_report_options(p_demo)
     p_demo.add_argument("--seed", type=int, default=DEFAULT_SEED)
-    p_demo.add_argument("--users", type=int, default=DEFAULT_USERS)
+    p_demo.add_argument(
+        "--scenario",
+        choices=tuple(SCENARIOS),
+        default="demo",
+        help="Набор данных: demo, clean, dead, sod",
+    )
+    p_demo.add_argument(
+        "--users",
+        type=int,
+        default=None,
+        help="Число сотрудников (по умолчанию из сценария)",
+    )
 
     p_gen = sub.add_parser("generate", help="Только генерация датасета")
     p_gen.add_argument("--data-dir", default="data")
     p_gen.add_argument("--seed", type=int, default=DEFAULT_SEED)
-    p_gen.add_argument("--users", type=int, default=DEFAULT_USERS)
+    p_gen.add_argument(
+        "--scenario",
+        choices=tuple(SCENARIOS),
+        default="demo",
+        help="Набор данных: demo, clean, dead, sod",
+    )
+    p_gen.add_argument(
+        "--users",
+        type=int,
+        default=None,
+        help="Число сотрудников (по умолчанию из сценария)",
+    )
 
     p_an = sub.add_parser(
         "analyze", help="Анализ готовых CSV/JSON (без генерации синтетики)"
@@ -323,7 +346,18 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.cmd == "generate":
-            gen = generate(args.data_dir, seed=args.seed, num_users=args.users)
+            scenario = args.scenario
+            num_users = (
+                args.users
+                if args.users is not None
+                else int(SCENARIOS[scenario]["users"])
+            )
+            gen = generate(
+                args.data_dir,
+                seed=args.seed,
+                num_users=num_users,
+                scenario=scenario,
+            )
             print(json.dumps(gen, ensure_ascii=False, indent=2))
             return 0
 
@@ -333,12 +367,19 @@ def main(argv: list[str] | None = None) -> int:
             return gui_main()
 
         if args.cmd == "demo":
+            scenario = args.scenario
+            num_users = (
+                args.users
+                if args.users is not None
+                else int(SCENARIOS[scenario]["users"])
+            )
             result = run_demo(
                 args.data_dir,
                 args.db,
                 args.out_dir,
                 args.seed,
-                args.users,
+                num_users,
+                scenario=scenario,
                 cost_per_entitlement=args.cost_per_entitlement,
                 min_support=args.min_support,
                 min_role_size=args.min_role_size,
