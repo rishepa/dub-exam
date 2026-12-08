@@ -385,29 +385,6 @@ class AccessMinerApp:
             font=(self.family, 13, "bold"),
         ).pack(side="left")
 
-        modes = tk.Frame(head, background=CARD)
-        modes.pack(side="left", padx=(18, 0))
-        self.mode_demo_btn = PillButton(
-            modes,
-            "Демо-данные",
-            lambda: self._set_mode(DEMO_MODE),
-            variant="selected",
-            height=30,
-            padx=13,
-            font_size=9,
-        )
-        self.mode_demo_btn.pack(side="left", padx=(0, 6))
-        self.mode_import_btn = PillButton(
-            modes,
-            "Своя выгрузка",
-            lambda: self._set_mode(IMPORT_MODE),
-            variant="secondary",
-            height=30,
-            padx=13,
-            font_size=9,
-        )
-        self.mode_import_btn.pack(side="left")
-
         self.advanced_btn = PillButton(
             head,
             "Дополнительно",
@@ -465,6 +442,36 @@ class AccessMinerApp:
     def _build_advanced(self, parent: tk.Frame) -> None:
         self.demo_fields = tk.Frame(parent, background=CARD)
         self.import_fields = tk.Frame(parent, background=CARD)
+
+        modes = tk.Frame(parent, background=CARD)
+        modes.pack(fill="x", pady=(0, 10))
+        tk.Label(
+            modes,
+            text="Режим данных",
+            background=CARD,
+            foreground=SUBTEXT0,
+            font=(self.family, 9, "bold"),
+        ).pack(side="left", padx=(0, 10))
+        self.mode_demo_btn = PillButton(
+            modes,
+            "Демо-данные",
+            lambda: self._set_mode(DEMO_MODE),
+            variant="selected",
+            height=30,
+            padx=13,
+            font_size=9,
+        )
+        self.mode_demo_btn.pack(side="left", padx=(0, 6))
+        self.mode_import_btn = PillButton(
+            modes,
+            "Своя выгрузка",
+            lambda: self._set_mode(IMPORT_MODE),
+            variant="secondary",
+            height=30,
+            padx=13,
+            font_size=9,
+        )
+        self.mode_import_btn.pack(side="left")
 
         self._build_test_controls(self.demo_fields)
 
@@ -777,7 +784,7 @@ class AccessMinerApp:
         footer.grid(row=2, column=0, sticky="ew", padx=24, pady=(0, 12))
         self.footer_hint = tk.Label(
             footer,
-            text="Данные синтетические. Программа только читает выгрузки.",
+            text="Работает офлайн, без внешних сервисов.",
             background=BG,
             foreground=OVERLAY1,
             font=(self.family, 9),
@@ -876,7 +883,7 @@ class AccessMinerApp:
             if str(self.db_var.get()).strip() == "company.db":
                 self.db_var.set("demo.db")
             self.footer_hint.configure(
-                text="Данные синтетические. Программа только читает выгрузки."
+                text="Работает офлайн, без внешних сервисов."
             )
             self._select_preset(self._preset_key)
         else:
