@@ -186,7 +186,7 @@ def rounded_photo(
         outline=outline,
         width=outline_width * scale if outline else 0,
     )
-    image = image.resize((max(width, 1), max(height, 1)), Image.LANCZOS)
+    image = image.resize((max(width, 1), max(height, 1)), Image.Resampling.LANCZOS)
     return ImageTk.PhotoImage(image)
 
 
@@ -605,7 +605,7 @@ def memphis_image(width: int = 220, height: int = 84) -> Any:
     draw.ellipse(box((190, 10, 204, 24)), fill=SKY)
     draw.ellipse(box((102, 34, 112, 44)), fill=MAUVE)
     draw.rectangle(box((28, 70, 52, 74)), fill=_pastel(TEAL, 0.65))
-    image = image.resize((width, height), Image.LANCZOS)
+    image = image.resize((width, height), Image.Resampling.LANCZOS)
     return ImageTk.PhotoImage(image)
 
 

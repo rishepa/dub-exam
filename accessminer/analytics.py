@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import math
 import sqlite3
 import statistics
 from typing import Any
@@ -671,6 +672,8 @@ def savings_estimate(db_path: str, cost_per_entitlement: float) -> dict[str, Any
     Стоимость задаёт пользователь (--cost-per-entitlement), ничего не выдумываем.
     """
     cost = float(cost_per_entitlement)
+    if not math.isfinite(cost):
+        raise ValueError("cost_per_entitlement должен быть конечным числом")
     if cost < 0:
         raise ValueError("cost_per_entitlement не может быть отрицательным")
     conn = _connect(db_path)
@@ -678,10 +681,16 @@ def savings_estimate(db_path: str, cost_per_entitlement: float) -> dict[str, Any
         dead = _dead_access(conn)
     finally:
         conn.close()
+    annual_savings = float(dead["dead"]) * cost
+    if not math.isfinite(annual_savings):
+        raise ValueError(
+            "стоимость слишком велика: оценка экономии не помещается "
+            "в число с плавающей точкой"
+        )
     return {
         "cost_per_entitlement": cost,
         "dead_assignments": int(dead["dead"]),
-        "annual_savings": float(dead["dead"]) * cost,
+        "annual_savings": annual_savings,
     }
 
 

@@ -880,6 +880,7 @@ class AccessMinerApp:
             self.mode_import_btn.set_variant("secondary")
             self.demo_fields.pack(fill="x")
             self.import_fields.pack_forget()
+            self._auto_opened_advanced = False
             if str(self.db_var.get()).strip() == "company.db":
                 self.db_var.set("demo.db")
             self.footer_hint.configure(
@@ -963,6 +964,9 @@ class AccessMinerApp:
                 except (OSError, ValueError) as exc:
                     self._refuse(f"Не удалось прочитать маппинг: {exc}")
                     return
+        elif users < 0:
+            self._refuse("Число сотрудников не может быть отрицательным.")
+            return
 
         self.running = True
         self._started_at = time.monotonic()

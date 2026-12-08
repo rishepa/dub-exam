@@ -334,19 +334,32 @@ def donut(
     for item in data:
         share = item["value"] / total
         end = start + 360.0 * share
-        large = 1 if (end - start) > 180.0 else 0
-        d = (
-            f"M {xy(r_out, start)} "
-            f"A {r_out:.2f} {r_out:.2f} 0 {large} 1 {xy(r_out, end)} "
-            f"L {xy(r_in, end)} "
-            f"A {r_in:.2f} {r_in:.2f} 0 {large} 0 {xy(r_in, start)} Z"
-        )
-        parts.append(
-            f'<path d="{d}" fill="{_esc(item.get("color") or ACCENT)}" '
-            'stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round">'
+        color = _esc(item.get("color") or ACCENT)
+        title = (
             f'<title>{_esc(item.get("label"))}: {_fmt_num(item["value"])} '
-            f'({share * 100:.1f}%)</title></path>'
+            f'({share * 100:.1f}%)</title>'
         )
+        if end - start >= 359.99:
+            # Дуга с совпадающими началом и концом в SVG не рисуется, поэтому
+            # полное кольцо (единственный сегмент 100 %) делаем окружностью
+            # с толстой обводкой.
+            parts.append(
+                f'<circle cx="{center}" cy="{center}" r="{radius}" fill="none" '
+                f'stroke="{color}" stroke-width="{band}">{title}</circle>'
+            )
+        else:
+            large = 1 if (end - start) > 180.0 else 0
+            d = (
+                f"M {xy(r_out, start)} "
+                f"A {r_out:.2f} {r_out:.2f} 0 {large} 1 {xy(r_out, end)} "
+                f"L {xy(r_in, end)} "
+                f"A {r_in:.2f} {r_in:.2f} 0 {large} 0 {xy(r_in, start)} Z"
+            )
+            parts.append(
+                f'<path d="{d}" fill="{color}" '
+                'stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round">'
+                f"{title}</path>"
+            )
         start = end
         legend_items.append(
             {

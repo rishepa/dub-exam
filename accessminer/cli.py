@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -328,7 +329,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
 
-    if getattr(args, "cost_per_entitlement", 0.0) < 0:
+    cost = getattr(args, "cost_per_entitlement", 0.0)
+    if not math.isfinite(cost):
+        print(
+            "accessminer: --cost-per-entitlement должен быть конечным числом",
+            file=sys.stderr,
+        )
+        return 2
+    if cost < 0:
         print(
             "accessminer: --cost-per-entitlement не может быть отрицательным",
             file=sys.stderr,

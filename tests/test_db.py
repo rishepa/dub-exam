@@ -94,6 +94,22 @@ class DbTest(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             db.load_csv_file(self.conn, "assignments", path)
 
+    def test_foreign_key_error_names_file(self) -> None:
+        path = self.write_csv(
+            "assignments.csv",
+            "id,account_id,entitlement_id,granted_at,source",
+            ["1,999,999,2026-01-01,direct"],
+        )
+        with self.assertRaises(sqlite3.IntegrityError) as ctx:
+            db.load_csv_file(self.conn, "assignments", path)
+        self.assertIn("assignments.csv", str(ctx.exception))
+
+    def test_connect_error_names_path(self) -> None:
+        bad_path = os.path.join(self.tmp, "no-such-dir", "x.db")
+        with self.assertRaises(OSError) as ctx:
+            db.connect(bad_path)
+        self.assertIn(bad_path, str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

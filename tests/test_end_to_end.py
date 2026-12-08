@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import csv
+import hashlib
+import json
 import os
 import sqlite3
 import tempfile
@@ -55,6 +58,24 @@ class EndToEndTest(unittest.TestCase):
         d2 = os.path.join(self.tmp, "data2")
         generate(d2, seed=SEED, num_users=2500)
         self.assertEqual(dataset_hash(self.data_dir), dataset_hash(d2))
+
+    def test_dataset_hash_json_input(self):
+        json_dir = os.path.join(self.tmp, "json-data")
+        os.makedirs(json_dir)
+        for name in os.listdir(self.data_dir):
+            if not name.endswith(".csv"):
+                continue
+            with open(
+                os.path.join(self.data_dir, name), newline="", encoding="utf-8"
+            ) as fh:
+                rows = list(csv.DictReader(fh))
+            with open(
+                os.path.join(json_dir, name[:-4] + ".json"), "w", encoding="utf-8"
+            ) as fh:
+                json.dump(rows, fh, ensure_ascii=False)
+        hashed = dataset_hash(json_dir)
+        self.assertNotEqual(hashed, hashlib.sha256(b"").hexdigest())
+        self.assertEqual(hashed, dataset_hash(json_dir))
 
     def test_dead_access_rate(self):
         r = analytics.dead_access_rate(self.db_path)

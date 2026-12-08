@@ -19,7 +19,12 @@ ColumnMap = dict[str, dict[str, str]] | None
 
 def connect(db_path: str) -> sqlite3.Connection:
     """Открыть (создать при необходимости) БД. Включаем FK и row_factory."""
-    conn = sqlite3.connect(db_path)
+    try:
+        conn = sqlite3.connect(db_path)
+    except sqlite3.OperationalError as exc:
+        # sqlite не называет путь в сообщении, а пользователю важно видеть,
+        # какой именно файл/каталог он указал.
+        raise OSError(f"не удалось открыть базу данных {db_path}: {exc}") from exc
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
@@ -87,7 +92,11 @@ def _insert_rows(
     _check_duplicates(table, columns, rows, source)
     placeholders = ",".join("?" for _ in columns)
     sql = f'INSERT INTO {table} ({",".join(columns)}) VALUES ({placeholders})'
-    conn.executemany(sql, rows)
+    try:
+        conn.executemany(sql, rows)
+    except sqlite3.IntegrityError as exc:
+        # sqlite пишет только «FOREIGN KEY constraint failed» — добавляем файл.
+        raise sqlite3.IntegrityError(f"{source}: {exc}") from exc
     conn.commit()
     return len(rows)
 

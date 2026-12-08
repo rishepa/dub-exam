@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import json
 import os
 import random
 from typing import Any
@@ -891,22 +892,40 @@ def generate(
 
 
 def dataset_hash(directory: str) -> str:
-    """SHA-256 от канонического дампа CSV (сортировка строк внутри файла), hex-digest.
+    """SHA-256 от канонического дампа входных файлов (CSV, иначе JSON).
 
+    Строки сортируются внутри файла, поэтому hash не зависит от порядка.
     Нужен, чтобы доказать детерминизм: одинаковый seed -> одинаковый hash.
     """
     digest = hashlib.sha256()
     for filename in sorted(CSV_FILES.values()):
         path = os.path.join(directory, filename)
-        if not os.path.exists(path):
+        if os.path.exists(path):
+            with open(path, encoding="utf-8-sig") as fh:
+                lines = fh.read().splitlines()
+            if not lines:
+                continue
+            header = lines[0]
+            data_rows = sorted(lines[1:])
+            digest.update((header + "\n").encode("utf-8"))
+            for line in data_rows:
+                digest.update((line + "\n").encode("utf-8"))
             continue
-        with open(path, encoding="utf-8-sig") as fh:
-            lines = fh.read().splitlines()
-        if not lines:
+
+        # JSON-выгрузка: хэшируем канонический вид строк, чтобы не получить
+        # SHA-256 пустой строки при формате входа json.
+        json_path = os.path.splitext(path)[0] + ".json"
+        if not os.path.exists(json_path):
             continue
-        header = lines[0]
-        data_rows = sorted(lines[1:])
-        digest.update((header + "\n").encode("utf-8"))
-        for line in data_rows:
-            digest.update((line + "\n").encode("utf-8"))
+        with open(json_path, encoding="utf-8-sig") as fh:
+            payload = json.load(fh)
+        if isinstance(payload, dict):
+            payload = payload.get("rows", [])
+        if not isinstance(payload, list):
+            continue
+        digest.update((os.path.basename(json_path) + "\n").encode("utf-8"))
+        for item in sorted(
+            json.dumps(row, ensure_ascii=False, sort_keys=True) for row in payload
+        ):
+            digest.update((item + "\n").encode("utf-8"))
     return digest.hexdigest()

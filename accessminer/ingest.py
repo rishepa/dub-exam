@@ -27,6 +27,11 @@ def ingest(
     "foreign_key_violations": int}.
     """
     tmp_path = f"{db_path}.tmp"
+    if os.path.isdir(db_path):
+        raise OSError(f"путь базы данных указывает на каталог: {db_path}")
+    parent = os.path.dirname(os.path.abspath(db_path))
+    if not os.path.isdir(parent):
+        raise OSError(f"каталог для базы данных не найден: {parent}")
     if os.path.exists(tmp_path):
         os.remove(tmp_path)
 

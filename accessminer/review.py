@@ -103,7 +103,10 @@ def _exceptions_with_owners(
             if expires_date is None:
                 expires_in_days = 90
                 expired = False
-                expires_at = None
+                # Даты в БД нет, но у кампании должен быть срок по умолчанию.
+                expires_at = (
+                    reference + _dt.timedelta(days=expires_in_days)
+                ).isoformat()
             else:
                 expires_in_days = (expires_date - reference).days
                 expired = expires_in_days < 0

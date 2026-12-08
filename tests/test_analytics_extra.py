@@ -43,6 +43,11 @@ class AnalyticsExtraTest(unittest.TestCase):
         )
         return next_id + 1
 
+    def test_savings_rejects_non_finite_cost(self) -> None:
+        for cost in (float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                analytics.savings_estimate(self.db_path, cost)
+
     def test_usage_statuses(self) -> None:
         self.seed_base()
         next_id = 1

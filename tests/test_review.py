@@ -46,6 +46,12 @@ class ReviewTest(unittest.TestCase):
             self.assertIn("entitlement", item)
             self.assertIn("owner", item)
 
+    def test_confirm_top_has_term(self):
+        # Если в exceptions нет даты, срок всё равно должен быть заполнен.
+        self.assertTrue(self.campaign["confirm_top"])
+        for item in self.campaign["confirm_top"]:
+            self.assertTrue(item.get("expires_at"))
+
     def test_determinism(self):
         again = review.build_campaign(self.db_path, self.roles_model)
         self.assertEqual(self.campaign["summary"], again["summary"])
