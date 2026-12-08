@@ -325,7 +325,7 @@ class ScrollFrame(tk.Frame):
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.canvas.bind(sequence, self._on_wheel)
 
-    def _on_scroll(self, first: str, last: str) -> None:
+    def _on_scroll(self, first: float, last: float) -> None:
         self.scrollbar.set(first, last)
 
     def _on_canvas(self, event: tk.Event) -> None:

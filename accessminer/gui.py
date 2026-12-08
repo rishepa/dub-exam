@@ -186,13 +186,14 @@ class AccessMinerApp:
         self.running = False
         self.paths: dict[str, str] | None = None
         self.departments: list[dict[str, Any]] = []
+        self.chart: tk.Canvas | None = None
         self._logo_source: tk.PhotoImage | None = None
         self._about_window: tk.Toplevel | None = None
         self._started_at = 0.0
         self._preset_guard = False
         self._advanced_open = False
         self._mode = DEMO_MODE
-        self._preset_key = "full"
+        self._preset_key: str | None = "full"
         self._auto_opened_advanced = False
 
         root.title("AccessMiner: учёт прав доступа")

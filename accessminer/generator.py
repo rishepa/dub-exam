@@ -559,11 +559,11 @@ def generate(
     extra_by_uid: dict[int, list[int]] = {}
     for departments, codes, junior_first in sod_pairs:
         for index in range(int(profile["sod_per_pair"])):
-            uid = pick_violator(departments, junior_first, index)
-            if uid is None:
+            violator_id = pick_violator(departments, junior_first, index)
+            if violator_id is None:
                 break
-            used_violators.add(uid)
-            extra_by_uid[uid] = [ent_id_by_code[code] for code in codes]
+            used_violators.add(violator_id)
+            extra_by_uid[violator_id] = [ent_id_by_code[code] for code in codes]
 
     required_systems_by_uid: dict[int, set[int]] = {}
     for uid, eids in extra_by_uid.items():
