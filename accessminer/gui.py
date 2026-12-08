@@ -28,18 +28,17 @@ from collections.abc import Callable
 from tkinter import filedialog, scrolledtext, ttk
 from typing import Any
 
-from . import __version__
+from . import __version__, theme
 from . import icon as app_icon
-from . import theme
 from .cli import DEFAULT_SEED, DEFAULT_USERS, has_input_files, load_mapping
 from .theme import (
     BASE,
     BG,
     CARD,
     CRUST,
-    MAUVE,
     MANTLE,
     MAROON,
+    MAUVE,
     OVERLAY1,
     PEACH,
     RED,

@@ -14,7 +14,6 @@ from typing import Any
 
 from .model import CSV_FILES, TABLES
 
-
 # Наборы данных для разных проверок. Профиль меняет только сюжеты и масштаб:
 # системы и справочник прав общие, поэтому отчёты сопоставимы между наборами.
 SCENARIOS: dict[str, dict[str, Any]] = {
