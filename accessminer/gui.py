@@ -31,6 +31,7 @@ from typing import Any
 from . import __version__, theme
 from . import icon as app_icon
 from .cli import DEFAULT_SEED, DEFAULT_USERS, has_input_files, load_mapping
+from .generator import SCENARIOS
 from .theme import (
     BASE,
     BG,
@@ -62,6 +63,15 @@ DEMO_MODE = "demo"
 IMPORT_MODE = "import"
 INPUT_FORMATS = ("auto", "csv", "json")
 
+# Короткие подписи для кнопок выбора сценария; полные названия и описания
+# берутся из SCENARIOS, чтобы не расходиться с генератором.
+SCENARIO_SHORT = {
+    "demo": "Полный",
+    "clean": "Чистый",
+    "dead": "Мёртвые права",
+    "sod": "SoD",
+}
+
 # --- пайплайн с прогрессом ----------------------------------------------------
 
 ProgressFn = Callable[[str], None]
@@ -74,6 +84,8 @@ def run_pipeline(
     seed: int,
     num_users: int,
     progress: ProgressFn,
+    *,
+    scenario: str = "demo",
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Та же цепочка, что cli.run_demo, но с сообщениями о ходе выполнения."""
     from . import report
@@ -85,7 +97,7 @@ def run_pipeline(
     os.makedirs(out_dir, exist_ok=True)
 
     progress("Шаг 1 из 4. Генерация данных")
-    gen = generate(data_dir, seed=seed, num_users=num_users)
+    gen = generate(data_dir, seed=seed, num_users=num_users, scenario=scenario)
     progress(
         f"    сотрудников {gen.get('num_users')}, систем {gen.get('num_systems')}, "
         f"прав {gen.get('num_entitlements')}, выдач {gen.get('num_assignments')}"
@@ -194,6 +206,8 @@ class AccessMinerApp:
         self._advanced_open = False
         self._mode = DEMO_MODE
         self._preset_key: str | None = "full"
+        self._scenario_key = "demo"
+        self._scenario_buttons: dict[str, PillButton] = {}
         self._auto_opened_advanced = False
 
         root.title("AccessMiner: учёт прав доступа")
@@ -394,32 +408,6 @@ class AccessMinerApp:
         )
         self.mode_import_btn.pack(side="left")
 
-        self.presets = tk.Frame(head, background=CARD)
-        self.presets.pack(side="left", padx=18)
-        tk.Frame(self.presets, background=SURFACE1, width=1, height=22).pack(
-            side="left", padx=(0, 12)
-        )
-        self.preset_fast = PillButton(
-            self.presets,
-            "Быстрый тест",
-            lambda: self._apply_preset(FAST_USERS, "fast"),
-            variant="secondary",
-            height=32,
-            padx=14,
-            font_size=9,
-        )
-        self.preset_fast.pack(side="left", padx=(0, 6))
-        self.preset_full = PillButton(
-            self.presets,
-            "Полный прогон",
-            lambda: self._apply_preset(DEFAULT_USERS, "full"),
-            variant="secondary",
-            height=32,
-            padx=14,
-            font_size=9,
-        )
-        self.preset_full.pack(side="left")
-
         self.advanced_btn = PillButton(
             head,
             "Дополнительно",
@@ -477,23 +465,28 @@ class AccessMinerApp:
     def _build_advanced(self, parent: tk.Frame) -> None:
         self.demo_fields = tk.Frame(parent, background=CARD)
         self.import_fields = tk.Frame(parent, background=CARD)
-        for group in (self.demo_fields, self.import_fields):
-            for column in range(3):
-                group.columnconfigure(column, weight=1, uniform="params")
 
-        self._field_cell(self.demo_fields, "Seed", self.seed_var, 0, 0)
-        self._field_cell(self.demo_fields, "Сотрудников", self.users_var, 0, 1)
+        self._build_test_controls(self.demo_fields)
+
+        demo_grid = tk.Frame(self.demo_fields, background=CARD)
+        demo_grid.pack(fill="x")
+        for column in range(3):
+            demo_grid.columnconfigure(column, weight=1, uniform="params")
+            self.import_fields.columnconfigure(column, weight=1, uniform="params")
+
+        self._field_cell(demo_grid, "Seed", self.seed_var, 0, 0)
+        self._field_cell(demo_grid, "Сотрудников", self.users_var, 0, 1)
         self._field_cell(
-            self.demo_fields,
+            demo_grid,
             "Каталог данных",
             self.data_var,
             0,
             2,
             browse=lambda: self._browse_dir(self.data_var, "Каталог данных"),
         )
-        self._field_cell(self.demo_fields, "Файл базы", self.db_var, 1, 0)
+        self._field_cell(demo_grid, "Файл базы", self.db_var, 1, 0)
         self._field_cell(
-            self.demo_fields,
+            demo_grid,
             "Каталог отчётов",
             self.out_var,
             1,
@@ -531,6 +524,67 @@ class AccessMinerApp:
         self._format_cell(self.import_fields, 1, 1)
 
         self.demo_fields.pack(fill="x")
+
+    def _build_test_controls(self, parent: tk.Frame) -> None:
+        """Пресеты и выбор сценария для тестового прогона."""
+        row = tk.Frame(parent, background=CARD)
+        row.pack(fill="x", pady=(0, 10))
+
+        tk.Label(
+            row,
+            text="Тестовый прогон",
+            background=CARD,
+            foreground=SUBTEXT0,
+            font=(self.family, 9, "bold"),
+        ).pack(side="left", padx=(0, 10))
+
+        self.presets = tk.Frame(row, background=CARD)
+        self.presets.pack(side="left")
+        self.preset_fast = PillButton(
+            self.presets,
+            "Быстрый тест",
+            lambda: self._apply_preset(FAST_USERS, "fast"),
+            variant="secondary",
+            height=30,
+            padx=12,
+            font_size=9,
+        )
+        self.preset_fast.pack(side="left", padx=(0, 6))
+        self.preset_full = PillButton(
+            self.presets,
+            "Полный прогон",
+            lambda: self._apply_preset(DEFAULT_USERS, "full"),
+            variant="secondary",
+            height=30,
+            padx=12,
+            font_size=9,
+        )
+        self.preset_full.pack(side="left")
+
+        tk.Frame(row, background=SURFACE1, width=1, height=22).pack(
+            side="left", padx=12
+        )
+        tk.Label(
+            row,
+            text="Сценарий",
+            background=CARD,
+            foreground=SUBTEXT0,
+            font=(self.family, 9, "bold"),
+        ).pack(side="left", padx=(0, 8))
+
+        for key in SCENARIOS:
+            label = SCENARIO_SHORT.get(key, str(SCENARIOS[key]["label"]))
+            button = PillButton(
+                row,
+                label,
+                lambda key=key: self._apply_scenario(key),
+                variant="selected" if key == "demo" else "secondary",
+                height=30,
+                padx=10,
+                font_size=8,
+            )
+            button.pack(side="left", padx=(0, 6))
+            self._scenario_buttons[key] = button
 
     def _cell_shell(
         self, parent: tk.Frame, label: str, row: int, column: int
@@ -755,19 +809,26 @@ class AccessMinerApp:
         if self._preset_guard:
             return
         self._select_preset(None)
+
     def _apply_preset(self, users: int, key: str) -> None:
         self._preset_guard = True
         self.users_var.set(str(users))
         self._preset_guard = False
         self._select_preset(key)
 
+    def _apply_scenario(self, key: str) -> None:
+        if key not in SCENARIOS:
+            return
+        self._scenario_key = key
+        for name, button in self._scenario_buttons.items():
+            button.set_variant("selected" if name == key else "secondary")
+        self._preset_guard = True
+        self.users_var.set(str(SCENARIOS[key]["users"]))
+        self._preset_guard = False
+        self._select_preset(None)
+
     def _select_preset(self, key: str | None) -> None:
         self._preset_key = key
-        hints = {
-            "fast": "300 сотрудников. Небольшой набор для быстрой проверки.",
-            "full": "2 500 сотрудников, 12 систем. Полный набор данных и отчётов.",
-            None: "Ручные параметры. Значения заданы в блоке «Дополнительно».",
-        }
         if key == "fast":
             self.preset_fast.set_variant("selected")
             self.preset_full.set_variant("secondary")
@@ -777,8 +838,28 @@ class AccessMinerApp:
         else:
             self.preset_fast.set_variant("secondary")
             self.preset_full.set_variant("secondary")
-        if self._mode == DEMO_MODE:
-            self.preset_hint.configure(text=hints[key])
+        self._refresh_hint()
+
+    def _refresh_hint(self) -> None:
+        if self._mode == IMPORT_MODE:
+            self.preset_hint.configure(
+                text="Читает CSV или JSON из выбранного каталога. Маппинг "
+                "нужен, если колонки названы иначе."
+            )
+            return
+        if self._scenario_key != "demo":
+            profile = SCENARIOS[self._scenario_key]
+            self.preset_hint.configure(
+                text=f"Сценарий «{profile['label']}»: {profile['description']} "
+                f"Сотрудников: {self.users_var.get()}."
+            )
+            return
+        hints = {
+            "fast": "300 сотрудников. Небольшой набор для быстрой проверки.",
+            "full": "2 500 сотрудников, 12 систем. Полный набор данных и отчётов.",
+            None: "Ручные параметры. Значения заданы в блоке «Дополнительно».",
+        }
+        self.preset_hint.configure(text=hints[self._preset_key])
 
     def _set_mode(self, mode: str) -> None:
         if mode not in (DEMO_MODE, IMPORT_MODE):
@@ -790,7 +871,6 @@ class AccessMinerApp:
         if mode == DEMO_MODE:
             self.mode_demo_btn.set_variant("selected")
             self.mode_import_btn.set_variant("secondary")
-            self.presets.pack(side="left", padx=18)
             self.demo_fields.pack(fill="x")
             self.import_fields.pack_forget()
             if str(self.db_var.get()).strip() == "company.db":
@@ -802,15 +882,11 @@ class AccessMinerApp:
         else:
             self.mode_demo_btn.set_variant("secondary")
             self.mode_import_btn.set_variant("selected")
-            self.presets.pack_forget()
             self.demo_fields.pack_forget()
             self.import_fields.pack(fill="x")
             if str(self.db_var.get()).strip() == "demo.db":
                 self.db_var.set("company.db")
-            self.preset_hint.configure(
-                text="Читает CSV или JSON из выбранного каталога. Маппинг нужен, "
-                "если колонки названы иначе."
-            )
+            self._refresh_hint()
             self.footer_hint.configure(
                 text="Своя выгрузка. Программа только читает файлы."
             )
@@ -859,6 +935,7 @@ class AccessMinerApp:
         mapping = str(self.mapping_var.get()).strip()
         input_format = str(self.format_var.get()).strip() or "auto"
         mode = self._mode
+        scenario = self._scenario_key
 
         if mode == IMPORT_MODE:
             if not os.path.isdir(data_dir):
@@ -899,7 +976,10 @@ class AccessMinerApp:
         self.html_btn.set_state("disabled")
 
         if mode == DEMO_MODE:
-            self._log(f"Seed {seed}, сотрудников {users}.")
+            self._log(
+                f"Сценарий: {SCENARIOS[scenario]['label']}. "
+                f"Seed {seed}, сотрудников {users}."
+            )
             self._log(
                 f"Данные: {data_dir}, база: {db_path}, отчёты: {out_dir}."
             )
@@ -920,6 +1000,7 @@ class AccessMinerApp:
                         seed,
                         users,
                         progress=lambda text: self.queue.put(("log", text)),
+                        scenario=scenario,
                     )
                 else:
                     analysis, paths = run_analysis(
@@ -1367,7 +1448,7 @@ class AccessMinerApp:
             font=(self.family, 10, "bold"),
         ).pack(anchor="w", pady=(0, 6))
         steps = [
-            (MAUVE, "Генерация синтетических данных или загрузка своих выгрузок."),
+            (MAUVE, "Загрузка выгрузки из учётных систем в SQLite."),
             (PEACH, "Аналитика: неиспользуемые выдачи, отклонения от группы, SoD."),
             (TEAL, "Поиск ролей, метрики модели и кампания подтверждения."),
             (SKY, "Отчёт в HTML и PDF. Программа только читает данные."),
@@ -1448,13 +1529,6 @@ class AccessMinerApp:
 
         foot = tk.Frame(win, background=BG)
         foot.pack(fill="x", padx=26, pady=16)
-        tk.Label(
-            foot,
-            text="Демонстрационный прототип. Данные синтетические.",
-            background=BG,
-            foreground=OVERLAY1,
-            font=(self.family, 9),
-        ).pack(side="left")
         PillButton(
             foot,
             "Закрыть",

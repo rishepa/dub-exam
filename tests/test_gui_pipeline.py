@@ -63,6 +63,22 @@ class GuiAnalysisPipelineTest(unittest.TestCase):
         self.assertEqual(analysis["summary"]["num_employees"], 80)
         self.assertTrue(os.path.exists(paths["html"]))
 
+    def test_run_pipeline_honours_scenario(self) -> None:
+        analysis, paths = gui.run_pipeline(
+            os.path.join(self.tmp, "сценарий"),
+            os.path.join(self.tmp, "сценарий.db"),
+            os.path.join(self.tmp, "сценарий-отчёты"),
+            7,
+            60,
+            lambda _message: None,
+            scenario="clean",
+        )
+
+        self.assertEqual(analysis["summary"]["num_employees"], 60)
+        self.assertLess(float(analysis["summary"]["dead_access_rate"]), 0.1)
+        self.assertTrue(os.path.exists(paths["html"]))
+        self.assertTrue(os.path.exists(paths["pdf"]))
+
     def test_input_format_detection(self) -> None:
         self.assertTrue(gui.has_input_files(self.data_dir, "auto"))
         self.assertTrue(gui.has_input_files(self.data_dir, "csv"))
