@@ -43,6 +43,77 @@ def sample_analysis() -> dict:
             {"department": "ИТ", "total": 7, "dead": 3, "rate": 3 / 7},
             {"department": "Финансы", "total": 4, "dead": 1, "rate": 0.25},
         ],
+        "departments": [
+            {
+                "department": "ИТ",
+                "headcount": 10,
+                "active": 9,
+                "terminated": 1,
+                "titles": [
+                    {"title": "Инженер", "count": 6},
+                    {"title": "Руководитель отдела", "count": 1},
+                ],
+                "branches": [{"branch": "Москва", "count": 7}, {"branch": "СПб", "count": 3}],
+                "managers": [
+                    {"user_id": 2, "name": "Петров П.", "title": "Руководитель отдела", "reports": 7}
+                ],
+                "without_manager": 3,
+                "hire_period": {"min": "2015", "max": "2025"},
+                "assignments_total": 7,
+                "dead_assignments": 3,
+                "dead_rate": 3 / 7,
+                "dead_high_criticality": 2,
+                "terminated_active_accounts": 1,
+                "peer_outliers": [
+                    {
+                        "user_name": "Иванов И.",
+                        "title": "Инженер",
+                        "rights": 31,
+                        "group_median": 12,
+                        "deviation": 19,
+                        "z_score": 4.1,
+                        "group_size": 6,
+                    }
+                ],
+                "sod_conflicts": [
+                    {
+                        "user_name": "Иванов И.",
+                        "entitlement_a": "A",
+                        "entitlement_b": "B",
+                        "severity": "high",
+                    }
+                ],
+                "top_risks": [
+                    {
+                        "user_name": "Иванов И.",
+                        "entitlement": "Право A",
+                        "system": "AD",
+                        "score": 12,
+                        "criticality": "high",
+                        "reasons": ["нет событий использования"],
+                    }
+                ],
+            },
+            {
+                "department": "Финансы",
+                "headcount": 4,
+                "active": 4,
+                "terminated": 0,
+                "titles": [{"title": "Экономист", "count": 4}],
+                "branches": [{"branch": "Москва", "count": 4}],
+                "managers": [],
+                "without_manager": 4,
+                "hire_period": {"min": "2018", "max": "2022"},
+                "assignments_total": 4,
+                "dead_assignments": 1,
+                "dead_rate": 0.25,
+                "dead_high_criticality": 0,
+                "terminated_active_accounts": 0,
+                "peer_outliers": [],
+                "sod_conflicts": [],
+                "top_risks": [],
+            },
+        ],
         "what_if": {
             "remaining_assignments": 4,
             "affected_users": 3,
@@ -196,10 +267,28 @@ class ReportTest(unittest.TestCase):
             "Затухающих выдач",
             "Потенциальная экономия",
             "просрочено",
+            "Сводка по отделам",
+            "Организационная структура",
+            "Наиболее выраженные аномалии",
+            "Аналитическая система учёта и контроля прав доступа",
         ):
             self.assertIn(marker, html)
+        self.assertIn("<details class=\"department\">", html)
+        self.assertIn("SoD-конфликт", html)
+        self.assertIn("Выбивается из группы", html)
+        self.assertIn("31 право против медианы 12", html)
+        self.assertNotIn("AccessMiner", html)
         self.assertNotIn("<script>alert", html)
         self.assertIn("&lt;script&gt;", html)
+
+    def test_html_department_fallback_without_profiles(self) -> None:
+        analysis = sample_analysis()
+        analysis.pop("departments")
+        html = report.build_html_report(analysis, ":memory:")
+        self.assertIn("Сводка по отделам", html)
+        self.assertIn("Финансы", html)
+        self.assertIn("В анализе нет данных об организационной структуре", html)
+        self.assertIn("SoD-конфликт", html)
 
     def test_pdf_table_edge_cases(self) -> None:
         out_dir = tempfile.mkdtemp(prefix="accessminer_pdf_")
@@ -248,6 +337,13 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(report._fmt_date(None), "никогда")
         self.assertEqual(report._fmt_signed(3), "+3")
         self.assertEqual(report._fmt_signed(-2.5), "-2,5")
+
+    def test_department_anomaly_ordering(self) -> None:
+        profile = sample_analysis()["departments"][0]
+        anomalies = report._department_anomalies(profile, company_rate=0.25)
+        self.assertTrue(anomalies)
+        self.assertTrue(anomalies[0].startswith("SoD-конфликт"))
+        self.assertTrue(any("выше средней по компании" in item for item in anomalies))
 
 
 class ChartsTest(unittest.TestCase):

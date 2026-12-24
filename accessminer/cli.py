@@ -17,7 +17,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import __version__, analytics, miner, report, review
+from . import PRODUCT_NAME, __version__, analytics, miner, report, review
 from .db import connect, json_path_for
 from .generator import SCENARIOS, dataset_hash, generate
 from .ingest import ingest, quality_report
@@ -58,6 +58,7 @@ def collect_analysis(
         "usage_trends": analytics.usage_trends(db_path),
         "monthly_activity": analytics.monthly_activity(db_path),
         "dead_by_department": analytics.dead_access_by_department(db_path),
+        "departments": analytics.department_profiles(db_path),
         "peers": analytics.peer_group_deviations(db_path),
         "sod": analytics.sod_violations(db_path),
         "sod_candidates": analytics.sod_candidates(db_path),
@@ -141,7 +142,8 @@ def run_analyze(
         raise FileNotFoundError(f"каталог с данными не найден: {data_dir}")
     if not has_input_files(data_dir, input_format):
         raise FileNotFoundError(
-            f"в каталоге {data_dir} нет файлов AccessMiner (формат: {input_format})"
+            f"в каталоге {data_dir} нет файлов аналитической системы "
+            f"(формат: {input_format})"
         )
     ingest(
         data_dir,
@@ -161,7 +163,7 @@ def run_analyze(
 
 
 def has_input_files(data_dir: str, input_format: str) -> bool:
-    """Есть ли в каталоге хотя бы один файл AccessMiner нужного формата."""
+    """Есть ли в каталоге хотя бы один файл аналитической системы нужного формата."""
     for filename in CSV_FILES.values():
         if input_format in ("auto", "csv"):
             if os.path.exists(os.path.join(data_dir, filename)):
@@ -264,7 +266,7 @@ def _safe_console() -> None:
 def main(argv: list[str] | None = None) -> int:
     _safe_console()
     parser = argparse.ArgumentParser(
-        prog="accessminer", description="AccessMiner: учёт прав доступа"
+        prog="accessminer", description=PRODUCT_NAME
     )
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"

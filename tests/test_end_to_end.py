@@ -140,6 +140,18 @@ class EndToEndTest(unittest.TestCase):
         self.assertTrue(isinstance(checks, list))
         self.assertTrue(all("check" in c for c in checks))
 
+    def test_department_profiles(self):
+        profiles = analytics.department_profiles(self.db_path)
+        self.assertEqual(sum(p["headcount"] for p in profiles), 2500)
+        accounting = next(p for p in profiles if p["department"] == "Бухгалтерия")
+        self.assertEqual(accounting["headcount"], 34)
+        self.assertTrue(accounting["titles"])
+        self.assertTrue(accounting["branches"])
+        self.assertTrue(any(p["managers"] for p in profiles))
+        self.assertTrue(any(p["sod_conflicts"] for p in profiles))
+        self.assertTrue(any(p["peer_outliers"] for p in profiles))
+        self.assertGreaterEqual(profiles[0]["dead_rate"], profiles[-1]["dead_rate"])
+
 
 if __name__ == "__main__":
     unittest.main()

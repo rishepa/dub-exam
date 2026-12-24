@@ -1,3 +1,5 @@
-"""AccessMiner: учёт прав доступа (role mining / access re-engineering, MVP)."""
+"""Аналитическая система учёта и контроля прав доступа (role mining / access re-engineering, MVP)."""
 
-__version__ = "0.5.3"
+PRODUCT_NAME = "Аналитическая система учёта и контроля прав доступа"
+
+__version__ = "0.5.4"

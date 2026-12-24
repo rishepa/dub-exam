@@ -18,7 +18,7 @@ import html
 import os
 from typing import Any
 
-from . import charts, pdf
+from . import PRODUCT_NAME, charts, pdf
 from . import icon as app_icon
 
 # --- форматирование -----------------------------------------------------------
@@ -595,6 +595,456 @@ def _bars_html(items: list[dict[str, Any]], caption: str = "Доля неисп�
     return charts.bars(items, caption=caption, max_value=100.0)
 
 
+def _department_profiles(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    """Профили отделов из анализа; для старых наборов собирает минимум по отделам."""
+    profiles = [
+        item
+        for item in _as_list(analysis.get("departments"))
+        if isinstance(item, dict) and item.get("department")
+    ]
+    if profiles:
+        return profiles
+
+    by_department: dict[str, dict[str, Any]] = {}
+
+    def ensure(department: Any) -> dict[str, Any]:
+        key = _text(department)
+        profile = by_department.get(key)
+        if profile is None:
+            profile = {
+                "department": key,
+                "assignments_total": 0,
+                "dead_assignments": 0,
+                "dead_rate": 0.0,
+                "peer_outliers": [],
+                "sod_conflicts": [],
+                "top_risks": [],
+            }
+            by_department[key] = profile
+        return profile
+
+    for item in _as_list(analysis.get("dead_by_department")):
+        if not isinstance(item, dict):
+            continue
+        profile = ensure(item.get("department"))
+        profile["assignments_total"] = int(item.get("total") or 0)
+        profile["dead_assignments"] = int(item.get("dead") or 0)
+        profile["dead_rate"] = _num(item.get("rate"))
+
+    for item in _as_list(analysis.get("peers")):
+        if isinstance(item, dict) and item.get("is_outlier"):
+            ensure(item.get("department"))["peer_outliers"].append(item)
+    for item in _as_list(analysis.get("sod")):
+        if isinstance(item, dict):
+            ensure(item.get("department"))["sod_conflicts"].append(item)
+    for item in _as_list(analysis.get("risk_top")):
+        if isinstance(item, dict):
+            ensure(item.get("department"))["top_risks"].append(item)
+
+    result = list(by_department.values())
+    result.sort(
+        key=lambda profile: (
+            -float(profile.get("dead_rate") or 0.0),
+            -int(profile.get("headcount") or 0),
+            str(profile.get("department") or ""),
+        )
+    )
+    return result
+
+
+def _department_facts(profile: dict[str, Any]) -> list[tuple[str, str]]:
+    """Факты об организационной структуре отдела для раскрывающегося блока."""
+    facts: list[tuple[str, str]] = []
+
+    headcount = profile.get("headcount")
+    if headcount is not None:
+        bits = [
+            f"{_fmt_int(headcount)} "
+            f"{_plural(headcount, 'сотрудник', 'сотрудника', 'сотрудников')}"
+        ]
+        active = profile.get("active")
+        terminated = profile.get("terminated")
+        if active is not None or terminated is not None:
+            parts = []
+            if active is not None:
+                parts.append(f"активных — {_fmt_int(active)}")
+            if terminated is not None:
+                parts.append(f"уволенных — {_fmt_int(terminated)}")
+            bits.append("(" + ", ".join(parts) + ")")
+        facts.append(("Численность", " ".join(bits)))
+
+    titles = [
+        item
+        for item in _as_list(profile.get("titles"))
+        if isinstance(item, dict) and item.get("title")
+    ]
+    if titles:
+        shown = titles[:6]
+        text = ", ".join(
+            f"{_text(item.get('title'))} — {_fmt_int(item.get('count'))}"
+            for item in shown
+        )
+        if len(titles) > len(shown):
+            text += f" и ещё {_fmt_int(len(titles) - len(shown))}"
+        facts.append(("Должности", text))
+
+    branches = [
+        item
+        for item in _as_list(profile.get("branches"))
+        if isinstance(item, dict) and item.get("branch")
+    ]
+    if branches:
+        shown = branches[:6]
+        text = ", ".join(
+            f"{_text(item.get('branch'))} — {_fmt_int(item.get('count'))}"
+            for item in shown
+        )
+        if len(branches) > len(shown):
+            text += f" и ещё {_fmt_int(len(branches) - len(shown))}"
+        facts.append(("Филиалы", text))
+
+    managers = [
+        item
+        for item in _as_list(profile.get("managers"))
+        if isinstance(item, dict) and item.get("name")
+    ]
+    if managers:
+        shown_managers = managers[:4]
+        chunks = []
+        for item in shown_managers:
+            title = _text(item.get("title"), default="")
+            reports = int(item.get("reports") or 0)
+            suffix = (
+                f" — {_fmt_int(reports)} "
+                f"{_plural(reports, 'подчинённый', 'подчинённых', 'подчинённых')}"
+            )
+            label = _text(item.get("name"))
+            if title:
+                label += f" ({title})"
+            chunks.append(label + suffix)
+        text = "; ".join(chunks)
+        if len(managers) > len(shown_managers):
+            text += f" и ещё {_fmt_int(len(managers) - len(shown_managers))}"
+        facts.append(("Руководители", text))
+
+    without_manager = profile.get("without_manager")
+    if without_manager is not None:
+        facts.append(
+            (
+                "Без руководителя",
+                f"{_fmt_int(without_manager)} "
+                f"{_plural(without_manager, 'сотрудник', 'сотрудника', 'сотрудников')}",
+            )
+        )
+
+    hire_period = _as_dict(profile.get("hire_period"))
+    if hire_period.get("min") and hire_period.get("max"):
+        low = _text(hire_period.get("min"))
+        high = _text(hire_period.get("max"))
+        facts.append(("Годы приёма", low if low == high else f"{low}–{high}"))
+    return facts
+
+
+def _department_anomalies(
+    profile: dict[str, Any], company_rate: float | None
+) -> list[str]:
+    """Самые заметные аномалии отдела, отсортированные по силе проявления."""
+    entries: list[tuple[float, str]] = []
+
+    total = int(profile.get("assignments_total") or 0)
+    dead = int(profile.get("dead_assignments") or 0)
+    rate = profile.get("dead_rate")
+    try:
+        rate_value = float(rate) if rate is not None else (
+            float(dead) / float(total) if total else 0.0
+        )
+    except (TypeError, ValueError):
+        rate_value = 0.0
+    if total:
+        if company_rate is not None:
+            delta = rate_value - company_rate
+            if delta > 0.02:
+                delta_pp = f"{abs(delta) * 100.0:.1f}".replace(".", ",")
+                entries.append(
+                    (
+                        60.0 + delta * 100.0,
+                        f"Доля неиспользуемых выдач — {_fmt_pct(rate_value)} "
+                        f"({_fmt_int(dead)} из {_fmt_int(total)}), на "
+                        f"{delta_pp} п.п. выше средней по компании "
+                        f"({_fmt_pct(company_rate)}).",
+                    )
+                )
+        elif rate_value > 0.2:
+            entries.append(
+                (
+                    60.0 + rate_value * 100.0,
+                    f"Доля неиспользуемых выдач — {_fmt_pct(rate_value)} "
+                    f"({_fmt_int(dead)} из {_fmt_int(total)}).",
+                )
+            )
+
+    dead_high = int(profile.get("dead_high_criticality") or 0)
+    if dead_high > 0:
+        entries.append(
+            (
+                70.0 + min(dead_high, 20),
+                f"Неиспользуемые права высокой критичности: {_fmt_int(dead_high)}.",
+            )
+        )
+
+    terminated_active = int(profile.get("terminated_active_accounts") or 0)
+    if terminated_active > 0:
+        entries.append(
+            (
+                85.0,
+                "Активные учётные записи уволенных сотрудников: "
+                f"{_fmt_int(terminated_active)}.",
+            )
+        )
+
+    sod = [
+        item for item in _as_list(profile.get("sod_conflicts")) if isinstance(item, dict)
+    ]
+    for item in sod[:3]:
+        severity = str(item.get("severity") or "").lower()
+        severity_text = _SEVERITY_RU.get(severity)
+        text = (
+            f"SoD-конфликт: {_text(item.get('user_name'))} одновременно держит "
+            f"права «{_text(item.get('entitlement_a'))}» и "
+            f"«{_text(item.get('entitlement_b'))}»"
+        )
+        if severity_text:
+            text += f", уровень — {severity_text}"
+        entries.append((120.0, text + "."))
+    if len(sod) > 3:
+        entries.append(
+            (
+                115.0,
+                f"Всего в отделе {_fmt_int(len(sod))} "
+                f"{_plural(len(sod), 'SoD-конфликт', 'SoD-конфликта', 'SoD-конфликтов')}.",
+            )
+        )
+
+    outliers = [
+        item
+        for item in _as_list(profile.get("peer_outliers"))
+        if isinstance(item, dict)
+    ]
+    for item in outliers[:3]:
+        deviation = _num(item.get("deviation"))
+        title = _text(item.get("title"), default="")
+        who = _text(item.get("user_name")) + (f" ({title})" if title else "")
+        rights = int(item.get("rights") or 0)
+        entries.append(
+            (
+                90.0 + abs(deviation),
+                f"Выбивается из группы: {who} — {_fmt_int(rights)} "
+                f"{_plural(rights, 'право', 'права', 'прав')} "
+                f"против медианы {_fmt_number(item.get('group_median'))} "
+                f"(отклонение {_fmt_signed(deviation)}).",
+            )
+        )
+    if len(outliers) > 3:
+        entries.append(
+            (
+                88.0,
+                f"Всего выбросов относительно группы: {_fmt_int(len(outliers))}.",
+            )
+        )
+
+    risks = [
+        item for item in _as_list(profile.get("top_risks")) if isinstance(item, dict)
+    ]
+    for item in risks[:2]:
+        score = int(item.get("score") or 0)
+        if score < 8:
+            continue
+        reasons = item.get("reasons") or []
+        if isinstance(reasons, list):
+            reasons_text = "; ".join(str(reason) for reason in reasons)
+        else:
+            reasons_text = str(reasons)
+        text = (
+            f"Высокий риск: {_text(item.get('user_name'))} — "
+            f"«{_text(item.get('entitlement'))}» "
+            f"({_text(item.get('system'))}), {_fmt_int(score)} "
+            f"{_plural(score, 'балл', 'балла', 'баллов')}"
+        )
+        if reasons_text:
+            text += f": {reasons_text}"
+        entries.append((40.0 + score, text + "."))
+
+    entries.sort(key=lambda pair: (-pair[0], pair[1]))
+    return [text for _weight, text in entries]
+
+
+def _departments_html(analysis: dict[str, Any]) -> str:
+    """Раздел «Сводка по отделам» с нативными раскрывающимися блоками."""
+    profiles = _department_profiles(analysis)
+    if not profiles:
+        return ""
+
+    total_all = sum(int(profile.get("assignments_total") or 0) for profile in profiles)
+    dead_all = sum(int(profile.get("dead_assignments") or 0) for profile in profiles)
+    company_rate = (float(dead_all) / float(total_all)) if total_all else None
+
+    blocks: list[str] = []
+    for profile in profiles:
+        department = _text(profile.get("department"))
+        headcount = profile.get("headcount")
+        total = int(profile.get("assignments_total") or 0)
+        dead = int(profile.get("dead_assignments") or 0)
+        rate = profile.get("dead_rate")
+        try:
+            rate_value = float(rate) if rate is not None else (
+                float(dead) / float(total) if total else 0.0
+            )
+        except (TypeError, ValueError):
+            rate_value = 0.0
+
+        meta_parts: list[str] = []
+        if headcount is not None:
+            meta_parts.append(
+                f"{_fmt_int(headcount)} "
+                f"{_plural(headcount, 'сотрудник', 'сотрудника', 'сотрудников')}"
+            )
+        if total:
+            meta_parts.append(f"неиспользуемых выдач {_fmt_pct(rate_value)}")
+
+        flags: list[str] = []
+        if total:
+            above = company_rate is not None and (rate_value - company_rate) > 0.02
+            css = "flag-red" if above else "flag-neutral"
+            flags.append(
+                f'<span class="flag {css}">Неисп. выдачи {_fmt_pct(rate_value)}</span>'
+            )
+        dead_high = int(profile.get("dead_high_criticality") or 0)
+        if dead_high > 0:
+            flags.append(
+                f'<span class="flag flag-red">Высокая критичность: {_fmt_int(dead_high)}</span>'
+            )
+        terminated_active = int(profile.get("terminated_active_accounts") or 0)
+        if terminated_active > 0:
+            flags.append(
+                '<span class="flag flag-amber">Уволенные с доступом: '
+                f"{_fmt_int(terminated_active)}</span>"
+            )
+        sod_count = len(_as_list(profile.get("sod_conflicts")))
+        if sod_count:
+            flags.append(
+                f'<span class="flag flag-red">SoD: {_fmt_int(sod_count)}</span>'
+            )
+        outlier_count = len(_as_list(profile.get("peer_outliers")))
+        if outlier_count:
+            flags.append(
+                f'<span class="flag flag-amber">Отклонения: {_fmt_int(outlier_count)}</span>'
+            )
+
+        facts = _department_facts(profile)
+        if facts:
+            facts_html = (
+                '<dl class="facts">'
+                + "".join(
+                    '<div class="fact">'
+                    f"<dt>{html.escape(label)}</dt>"
+                    f"<dd>{html.escape(value)}</dd>"
+                    "</div>"
+                    for label, value in facts
+                )
+                + "</dl>"
+            )
+        else:
+            facts_html = (
+                '<p class="empty">В анализе нет данных об организационной структуре отдела.</p>'
+            )
+
+        anomalies = _department_anomalies(profile, company_rate)
+        if anomalies:
+            anomalies_html = (
+                '<ol class="anomalies">'
+                + "".join(f"<li>{html.escape(text)}</li>" for text in anomalies)
+                + "</ol>"
+            )
+        else:
+            anomalies_html = (
+                '<p class="empty">Существенных аномалий не выявлено.</p>'
+            )
+
+        meta = " · ".join(meta_parts)
+        blocks.append(
+            '<details class="department">'
+            "<summary>"
+            f'<span class="dept-name">{html.escape(department)}</span>'
+            + (f'<span class="dept-meta">{html.escape(meta)}</span>' if meta else "")
+            + (
+                '<span class="dept-flags">' + "".join(flags) + "</span>"
+                if flags
+                else ""
+            )
+            + "</summary>"
+            '<div class="dept-body">'
+            '<div class="dept-grid">'
+            '<div class="dept-card">'
+            "<h3>Организационная структура</h3>"
+            f"{facts_html}"
+            "</div>"
+            '<div class="dept-card">'
+            "<h3>Наиболее выраженные аномалии</h3>"
+            f"{anomalies_html}"
+            "</div>"
+            "</div>"
+            "</div>"
+            "</details>"
+        )
+
+    return (
+        '<section class="act" id="departments">'
+        '<h2><span class="act-num">Раздел 2.</span> Сводка по отделам</h2>'
+        '<p class="lead">Нажмите на отдел, чтобы раскрыть организационную структуру '
+        "и наиболее выраженные аномалии.</p>"
+        '<p class="muted">Отделы отсортированы по доле неиспользуемых выдач; '
+        "аномалии сравниваются со средними показателями по компании.</p>"
+        '<div class="dept-list">'
+        + "".join(blocks)
+        + "</div></section>"
+    )
+
+
+def _department_pdf_rows(analysis: dict[str, Any]) -> list[list[str]]:
+    """Короткая сводка по отделам для PDF-версии отчёта."""
+    rows: list[list[str]] = []
+    for profile in _department_profiles(analysis):
+        department = _text(profile.get("department"))
+        headcount = profile.get("headcount")
+        total = int(profile.get("assignments_total") or 0)
+        dead = int(profile.get("dead_assignments") or 0)
+        rate = profile.get("dead_rate")
+        try:
+            rate_value = float(rate) if rate is not None else (
+                float(dead) / float(total) if total else 0.0
+            )
+        except (TypeError, ValueError):
+            rate_value = 0.0
+        managers = [
+            item
+            for item in _as_list(profile.get("managers"))
+            if isinstance(item, dict) and item.get("name")
+        ]
+        manager = _text(managers[0].get("name")) if managers else _DASH
+        rows.append(
+            [
+                department,
+                _fmt_int(headcount) if headcount is not None else _DASH,
+                f"{_fmt_pct(rate_value)} ({_fmt_int(dead)}/{_fmt_int(total)})",
+                _fmt_int(len(_as_list(profile.get("sod_conflicts")))),
+                _fmt_int(len(_as_list(profile.get("peer_outliers")))),
+                _fmt_int(int(profile.get("dead_high_criticality") or 0)),
+                manager,
+            ]
+        )
+    return rows
+
+
 def _monthly_items(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         item
@@ -1086,6 +1536,76 @@ code {
 .bar-fill { display: block; height: 100%; background: var(--accent); }
 .bar-value { color: var(--muted); text-align: right; white-space: nowrap; }
 
+/* --- сводка по отделам --- */
+.dept-list { display: grid; gap: 10px; margin-top: 16px; }
+details.department {
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+details.department > summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 13px 16px;
+  font-size: 15px;
+  cursor: pointer;
+  list-style: none;
+}
+details.department > summary::-webkit-details-marker { display: none; }
+details.department > summary::before {
+  content: "▸";
+  color: var(--muted);
+  font-size: 13px;
+  transition: transform 0.15s ease;
+}
+details.department[open] > summary::before { transform: rotate(90deg); }
+details.department > summary:hover { background: #f9fafb; }
+details.department[open] > summary {
+  background: #f9fafb;
+  border-bottom: 1px solid var(--line);
+}
+.dept-name { font-weight: 700; }
+.dept-meta { color: var(--muted); font-size: 13.5px; }
+.dept-flags { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.flag {
+  display: inline-block;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  border-radius: 999px;
+}
+.flag-red { color: #912018; background: #fee4e2; }
+.flag-amber { color: #93370d; background: #fef0c7; }
+.flag-neutral { color: #475467; background: #f2f4f7; }
+.dept-body { padding: 16px; }
+.dept-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+.dept-card h3 { margin: 0 0 10px; font-size: 15px; }
+.facts { display: grid; gap: 8px; margin: 0; }
+.fact {
+  display: grid;
+  grid-template-columns: 165px 1fr;
+  gap: 10px;
+  font-size: 14px;
+}
+.fact dt { color: var(--muted); }
+.fact dd { margin: 0; }
+.anomalies {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 20px;
+  font-size: 14px;
+}
+.anomalies li::marker { color: var(--accent); font-weight: 700; }
+
 /* --- карточки KPI и графики --- */
 .masthead { display: flex; gap: 16px; align-items: center; }
 .brand {
@@ -1153,6 +1673,9 @@ ul.legend li { display: flex; align-items: center; gap: 7px; }
   section.act { padding: 20px 18px 22px; }
   h1 { font-size: 26px; }
   .hero-value { font-size: 58px; }
+  .dept-grid { grid-template-columns: 1fr; }
+  .fact { grid-template-columns: 1fr; gap: 2px; }
+  .dept-flags { margin-left: 0; }
 }
 @media print {
   @page { size: A4; margin: 14mm; }
@@ -1177,6 +1700,8 @@ ul.legend li { display: flex; align-items: center; gap: 7px; }
   table.data { font-size: 8.5pt; }
   table.data thead { display: table-header-group; }
   table.data tr { break-inside: avoid; }
+  details.department { break-inside: avoid; }
+  .dept-grid { grid-template-columns: 1fr 1fr; }
   .foot { margin-top: 12pt; }
 }
 """
@@ -1265,13 +1790,14 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
 
     toc_links = [
         '<a href="#act-1">1. Неиспользуемые права</a>',
-        '<a href="#act-2">2. Отклонения от группы</a>',
-        '<a href="#act-3">3. Разделение обязанностей</a>',
+        '<a href="#departments">2. Сводка по отделам</a>',
+        '<a href="#act-2">3. Отклонения от группы</a>',
+        '<a href="#act-3">4. Разделение обязанностей</a>',
     ]
     if act4 is not None:
-        toc_links.append('<a href="#act-4">4. Модель ролей</a>')
+        toc_links.append('<a href="#act-4">5. Модель ролей</a>')
     if campaign is not None:
-        toc_links.append('<a href="#campaign">5. Кампания подтверждения</a>')
+        toc_links.append('<a href="#campaign">6. Кампания подтверждения</a>')
     toc_links.append('<a href="#appendix">Приложение</a>')
     toc_html = (
         '<nav class="toc" aria-label="Содержание">' + "".join(toc_links) + "</nav>\n"
@@ -1307,9 +1833,13 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         + "</section>"
     )
 
+    departments_section = _departments_html(analysis)
+    if departments_section:
+        sections.append(departments_section)
+
     sections.append(
         '<section class="act" id="act-2">'
-        "<h2><span class=\"act-num\">Раздел 2.</span> Отклонения от группы</h2>"
+        "<h2><span class=\"act-num\">Раздел 3.</span> Отклонения от группы</h2>"
         f"<p>{html.escape(peer_intro)}</p>"
         f'<p class="callout">{html.escape(peer_conclusion)}</p>'
         + _table_html(_PEER_HEADERS, peer_rows)
@@ -1318,7 +1848,7 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
 
     sections.append(
         '<section class="act" id="act-3">'
-        "<h2><span class=\"act-num\">Раздел 3.</span> Разделение обязанностей</h2>"
+        "<h2><span class=\"act-num\">Раздел 4.</span> Разделение обязанностей</h2>"
         f'<p class="callout">{html.escape(sod_conclusion)}</p>'
         + _table_html(_SOD_HEADERS, sod_rows)
         + "</section>"
@@ -1328,7 +1858,7 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         act4_lead, act4_callout = act4
         sections.append(
             '<section class="act" id="act-4">'
-            "<h2><span class=\"act-num\">Раздел 4.</span> Модель ролей</h2>"
+            "<h2><span class=\"act-num\">Раздел 5.</span> Модель ролей</h2>"
             f'<p class="lead">{html.escape(act4_lead)}</p>'
             f'<p class="callout">{html.escape(act4_callout)}</p>'
             + (
@@ -1345,7 +1875,7 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         campaign_lead, campaign_callout = campaign
         sections.append(
             '<section class="act" id="campaign">'
-            "<h2><span class=\"act-num\">Раздел 5.</span> Кампания подтверждения</h2>"
+            "<h2><span class=\"act-num\">Раздел 6.</span> Кампания подтверждения</h2>"
             f'<p class="lead">{html.escape(campaign_lead)}</p>'
             f'<p class="callout">{html.escape(campaign_callout)}</p>'
             + (
@@ -1394,16 +1924,17 @@ def build_html_report(analysis: dict[str, Any], db_path: str) -> str:
         "<head>\n"
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        "<title>AccessMiner — отчёт о правах доступа</title>\n"
+        f"<title>{html.escape(PRODUCT_NAME)} — отчёт о правах доступа</title>\n"
         f'<link rel="icon" type="image/png" href="{app_icon.data_uri()}">\n'
         f"<style>{_STYLE}</style>\n"
         "</head>\n"
         "<body>\n"
         '<main class="report">\n'
         "<header class=\"masthead\">\n"
-        f'<img class="brand" src="{app_icon.data_uri()}" alt="Логотип AccessMiner">\n'
+        f'<img class="brand" src="{app_icon.data_uri()}" '
+        f'alt="Логотип: {html.escape(PRODUCT_NAME)}">\n'
         "<div>\n"
-        '<div class="eyebrow">AccessMiner. Демонстрационный отчёт</div>\n'
+        f'<div class="eyebrow">{html.escape(PRODUCT_NAME)}. Демонстрационный отчёт</div>\n'
         "<h1>Отчёт об использовании прав доступа</h1>\n"
         '<p class="subtitle">Данные синтетические и воспроизводятся по seed. '
         "Программа только читает данные и ничего не меняет.</p>\n"
@@ -1445,6 +1976,7 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     confirm_rows = _confirm_table(analysis)
     risk_rows = _risk_table(analysis)
     sod_candidate_rows = _sod_candidates_table(analysis)
+    department_rows = _department_pdf_rows(analysis)
     bar_items = _bar_items(analysis)
 
     peer_intro = (
@@ -1458,7 +1990,7 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     dataset_hash = _text(analysis.get("dataset_hash"), default="")
 
     blocks: list[dict[str, Any]] = [
-        {"type": "title", "text": "AccessMiner. Отчёт об использовании прав доступа"},
+        {"type": "title", "text": f"{PRODUCT_NAME}. Отчёт об использовании прав доступа"},
         {
             "type": "paragraph",
             "text": "Данные синтетические и воспроизводятся по seed. "
@@ -1498,7 +2030,35 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
         blocks.append({"type": "paragraph", "text": "Нет данных."})
 
     # Раздел 2
-    blocks.append({"type": "heading", "text": "Раздел 2. Отклонения от группы"})
+    blocks.append({"type": "heading", "text": "Раздел 2. Сводка по отделам"})
+    blocks.append(
+        {
+            "type": "paragraph",
+            "text": "Численность, неиспользуемые выдачи, SoD-конфликты, "
+                    "выбросы относительно группы и руководитель отдела.",
+        }
+    )
+    if department_rows:
+        blocks.append(
+            _pdf_table(
+                [
+                    "Отдел",
+                    "Сотрудники",
+                    "Неиспользуемые выдачи",
+                    "SoD",
+                    "Выбросы",
+                    "Высокая критичность",
+                    "Руководитель",
+                ],
+                department_rows,
+                [1.5, 0.8, 1.8, 0.5, 0.7, 1.1, 1.6],
+            )
+        )
+    else:
+        blocks.append({"type": "paragraph", "text": "Нет данных."})
+
+    # Раздел 3
+    blocks.append({"type": "heading", "text": "Раздел 3. Отклонения от группы"})
     blocks.append({"type": "paragraph", "text": peer_intro})
     blocks.append({"type": "paragraph", "text": peer_conclusion})
     if peer_rows:
@@ -1506,19 +2066,19 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     else:
         blocks.append({"type": "paragraph", "text": "Нет данных."})
 
-    # Раздел 3
-    blocks.append({"type": "heading", "text": "Раздел 3. Разделение обязанностей"})
+    # Раздел 4
+    blocks.append({"type": "heading", "text": "Раздел 4. Разделение обязанностей"})
     blocks.append({"type": "paragraph", "text": sod_conclusion})
     if sod_rows:
         blocks.append(_pdf_table(_SOD_HEADERS, sod_rows, _SOD_WIDTHS))
     else:
         blocks.append({"type": "paragraph", "text": "Нет данных."})
 
-    # Раздел 4
+    # Раздел 5
     if act4 is not None:
         act4_lead, act4_callout = act4
         blocks.append(
-            {"type": "heading", "text": "Раздел 4. Модель ролей", "need": 150.0}
+            {"type": "heading", "text": "Раздел 5. Модель ролей", "need": 150.0}
         )
         blocks.append({"type": "paragraph", "text": act4_lead})
         blocks.append({"type": "paragraph", "text": act4_callout})
@@ -1541,7 +2101,7 @@ def _build_pdf_blocks(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     if campaign is not None:
         campaign_lead, campaign_callout = campaign
         blocks.append(
-            {"type": "heading", "text": "Раздел 5. Кампания подтверждения", "need": 150.0}
+            {"type": "heading", "text": "Раздел 6. Кампания подтверждения", "need": 150.0}
         )
         blocks.append({"type": "paragraph", "text": campaign_lead})
         blocks.append({"type": "paragraph", "text": campaign_callout})

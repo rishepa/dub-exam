@@ -734,6 +734,237 @@ def dead_access_by_department(db_path: str) -> list[dict[str, Any]]:
     return result
 
 
+def department_profiles(db_path: str) -> list[dict[str, Any]]:
+    """Сводка по отделам: организационная структура и сильные аномалии.
+
+    Для каждого отдела собирает численность и состав (должности, филиалы,
+    руководители, годы приёма), неиспользуемые выдачи, выбросы относительно
+    группы, SoD-конфликты, активные учётки уволенных и топ рисковых выдач.
+    """
+    conn = _connect(db_path)
+    try:
+        user_rows = conn.execute(
+            """
+            SELECT id, name, department, title, branch, manager_id, status, hire_date
+            FROM users
+            ORDER BY department, id
+            """
+        ).fetchall()
+        dead_rows = conn.execute(
+            """
+            SELECT
+                u.department AS department,
+                COUNT(*) AS total,
+                SUM(CASE WHEN ue.account_id IS NULL THEN 1 ELSE 0 END) AS dead,
+                SUM(
+                    CASE WHEN ue.account_id IS NULL
+                              AND LOWER(COALESCE(e.criticality, '')) = 'high'
+                         THEN 1 ELSE 0 END
+                ) AS dead_high
+            FROM assignments x
+            JOIN accounts a ON a.id = x.account_id
+            JOIN users u ON u.id = a.user_id
+            JOIN entitlements e ON e.id = x.entitlement_id
+            LEFT JOIN (
+                SELECT DISTINCT account_id, entitlement_id FROM usage_events
+            ) ue
+              ON ue.account_id = x.account_id
+             AND ue.entitlement_id = x.entitlement_id
+            GROUP BY u.department
+            """
+        ).fetchall()
+        terminated_rows = conn.execute(
+            """
+            SELECT u.department AS department, COUNT(*) AS cnt
+            FROM accounts a
+            JOIN users u ON u.id = a.user_id
+            WHERE u.status = 'terminated' AND a.status = 'active'
+            GROUP BY u.department
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    users_by_id: dict[int, sqlite3.Row] = {
+        int(row["id"]): row for row in user_rows
+    }
+    profiles: dict[str, dict[str, Any]] = {}
+
+    def ensure(department: str) -> dict[str, Any]:
+        profile = profiles.get(department)
+        if profile is None:
+            profile = {
+                "department": department,
+                "headcount": 0,
+                "active": 0,
+                "terminated": 0,
+                "titles": [],
+                "branches": [],
+                "managers": [],
+                "without_manager": 0,
+                "hire_period": None,
+                "assignments_total": 0,
+                "dead_assignments": 0,
+                "dead_rate": 0.0,
+                "dead_high_criticality": 0,
+                "terminated_active_accounts": 0,
+                "peer_outliers": [],
+                "sod_conflicts": [],
+                "top_risks": [],
+            }
+            profiles[department] = profile
+        return profile
+
+    title_counts: dict[str, dict[str, int]] = {}
+    branch_counts: dict[str, dict[str, int]] = {}
+    manager_reports: dict[str, dict[int, int]] = {}
+    hire_years: dict[str, list[str]] = {}
+
+    for row in user_rows:
+        department = str(row["department"])
+        profile = ensure(department)
+        profile["headcount"] += 1
+        status = str(row["status"] or "")
+        if status == "active":
+            profile["active"] += 1
+        elif status == "terminated":
+            profile["terminated"] += 1
+
+        title = str(row["title"] or "")
+        if title:
+            per_dept = title_counts.setdefault(department, {})
+            per_dept[title] = per_dept.get(title, 0) + 1
+        branch = str(row["branch"] or "")
+        if branch:
+            per_dept = branch_counts.setdefault(department, {})
+            per_dept[branch] = per_dept.get(branch, 0) + 1
+        hire_date = row["hire_date"]
+        if hire_date:
+            year = str(hire_date)[:4]
+            if len(year) == 4 and year.isdigit():
+                hire_years.setdefault(department, []).append(year)
+
+        manager_id = row["manager_id"]
+        if manager_id is None:
+            profile["without_manager"] += 1
+        else:
+            manager_counts = manager_reports.setdefault(department, {})
+            mid = int(manager_id)
+            manager_counts[mid] = manager_counts.get(mid, 0) + 1
+
+    for row in dead_rows:
+        department = str(row["department"])
+        profile = ensure(department)
+        total = int(row["total"] or 0)
+        dead = int(row["dead"] or 0)
+        profile["assignments_total"] = total
+        profile["dead_assignments"] = dead
+        profile["dead_rate"] = (float(dead) / float(total)) if total else 0.0
+        profile["dead_high_criticality"] = int(row["dead_high"] or 0)
+
+    for row in terminated_rows:
+        department = str(row["department"])
+        profile = ensure(department)
+        profile["terminated_active_accounts"] = int(row["cnt"] or 0)
+
+    for department, profile in profiles.items():
+        profile["titles"] = [
+            {"title": title, "count": count}
+            for title, count in sorted(
+                title_counts.get(department, {}).items(),
+                key=lambda pair: (-pair[1], pair[0]),
+            )
+        ]
+        profile["branches"] = [
+            {"branch": branch, "count": count}
+            for branch, count in sorted(
+                branch_counts.get(department, {}).items(),
+                key=lambda pair: (-pair[1], pair[0]),
+            )
+        ]
+        managers: list[dict[str, Any]] = []
+        for manager_id, reports in sorted(
+            manager_reports.get(department, {}).items(),
+            key=lambda pair: (-pair[1], pair[0]),
+        ):
+            manager = users_by_id.get(manager_id)
+            if manager is None:
+                continue
+            managers.append(
+                {
+                    "user_id": manager_id,
+                    "name": str(manager["name"]),
+                    "title": str(manager["title"] or ""),
+                    "reports": int(reports),
+                }
+            )
+        profile["managers"] = managers
+        years = hire_years.get(department, [])
+        if years:
+            profile["hire_period"] = {"min": min(years), "max": max(years)}
+
+    for item in peer_group_deviations(db_path, top_n=None):
+        if not item.get("is_outlier"):
+            continue
+        department = str(item.get("department") or "")
+        dept_profile = profiles.get(department)
+        if dept_profile is None:
+            continue
+        dept_profile["peer_outliers"].append(
+            {
+                "user_name": str(item.get("user_name") or ""),
+                "title": str(item.get("title") or ""),
+                "rights": int(item.get("rights") or 0),
+                "group_median": item.get("group_median"),
+                "deviation": item.get("deviation"),
+                "z_score": item.get("z_score"),
+                "group_size": int(item.get("group_size") or 0),
+            }
+        )
+
+    for item in sod_violations(db_path):
+        department = str(item.get("department") or "")
+        dept_profile = profiles.get(department)
+        if dept_profile is None:
+            continue
+        dept_profile["sod_conflicts"].append(
+            {
+                "user_name": str(item.get("user_name") or ""),
+                "entitlement_a": str(item.get("entitlement_a") or ""),
+                "entitlement_b": str(item.get("entitlement_b") or ""),
+                "severity": (
+                    str(item.get("severity")) if item.get("severity") is not None else None
+                ),
+            }
+        )
+
+    for item in risk_ranking(db_path, top_n=None):
+        department = str(item.get("department") or "")
+        dept_profile = profiles.get(department)
+        if dept_profile is None or len(dept_profile["top_risks"]) >= 5:
+            continue
+        dept_profile["top_risks"].append(
+            {
+                "user_name": str(item.get("user_name") or ""),
+                "entitlement": str(item.get("entitlement") or ""),
+                "system": str(item.get("system") or ""),
+                "score": int(item.get("score") or 0),
+                "criticality": item.get("criticality"),
+                "reasons": [str(reason) for reason in (item.get("reasons") or [])],
+            }
+        )
+
+    result = list(profiles.values())
+    result.sort(
+        key=lambda profile: (
+            -float(profile["dead_rate"]),
+            -int(profile["headcount"]),
+            str(profile["department"]),
+        )
+    )
+    return result
+
+
 def usage_trends(db_path: str, top_n: int = 20) -> dict[str, Any]:
     """Динамика использования за окно наблюдения.
 

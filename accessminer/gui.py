@@ -1,4 +1,4 @@
-"""Графический интерфейс AccessMiner (tkinter, только stdlib).
+"""Графический интерфейс аналитической системы учёта и контроля прав доступа (tkinter).
 
 Запуск:
 
@@ -28,7 +28,7 @@ from collections.abc import Callable
 from tkinter import filedialog, scrolledtext, ttk
 from typing import Any
 
-from . import __version__, theme
+from . import PRODUCT_NAME, __version__, theme
 from . import icon as app_icon
 from .cli import DEFAULT_SEED, DEFAULT_USERS, has_input_files, load_mapping
 from .generator import SCENARIOS
@@ -191,7 +191,7 @@ def _fmt_pct(value: Any) -> str:
 
 # --- приложение ----------------------------------------------------------------
 
-class AccessMinerApp:
+class AccessControlApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.queue: queue.Queue[tuple[str, Any]] = queue.Queue()
@@ -210,7 +210,7 @@ class AccessMinerApp:
         self._scenario_buttons: dict[str, PillButton] = {}
         self._auto_opened_advanced = False
 
-        root.title("AccessMiner: учёт прав доступа")
+        root.title(PRODUCT_NAME)
         root.geometry("1120x800")
         root.minsize(980, 700)
         root.configure(background=BG)
@@ -332,14 +332,16 @@ class AccessMinerApp:
         titles.pack(side="left")
         tk.Label(
             titles,
-            text="AccessMiner",
+            text=PRODUCT_NAME,
             background=BASE,
             foreground=TEXT,
-            font=(self.family, 20, "bold"),
+            font=(self.family, 14, "bold"),
+            wraplength=560,
+            justify="left",
         ).pack(anchor="w")
         tk.Label(
             titles,
-            text="Учёт прав доступа: неиспользуемые права, роли и SoD",
+            text="Неиспользуемые права, роли и разделение обязанностей",
             background=BASE,
             foreground=SUBTEXT1,
             font=(self.family, 10),
@@ -951,7 +953,7 @@ class AccessMinerApp:
                 return
             if not has_input_files(data_dir, input_format):
                 self._refuse(
-                    f"В каталоге {data_dir} нет файлов AccessMiner "
+                    f"В каталоге {data_dir} нет файлов аналитической системы "
                     f"(формат: {input_format})."
                 )
                 return
@@ -1420,14 +1422,16 @@ class AccessMinerApp:
         titles.pack(side="left")
         tk.Label(
             titles,
-            text="AccessMiner",
+            text=PRODUCT_NAME,
             background=CARD,
             foreground=TEXT,
-            font=(self.family, 22, "bold"),
+            font=(self.family, 15, "bold"),
+            wraplength=330,
+            justify="left",
         ).pack(anchor="w")
         tk.Label(
             titles,
-            text=f"учёт прав доступа, версия {__version__}",
+            text=f"версия {__version__}",
             background=CARD,
             foreground=SUBTEXT1,
             font=(self.family, 10),
@@ -1597,7 +1601,7 @@ class AccessMinerApp:
 def main(argv: list[str] | None = None) -> int:
     """Точка входа `python -m accessminer gui`."""
     root = tk.Tk()
-    AccessMinerApp(root)
+    AccessControlApp(root)
     root.mainloop()
     return 0
 
