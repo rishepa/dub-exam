@@ -1,6 +1,5 @@
 """Загрузка CSV в SQLite и отчёт о качестве данных.
 
-Контракт (не менять сигнатуры):
 - ingest(csv_dir, db_path) -> dict
 - quality_report(conn) -> list[dict]
 """

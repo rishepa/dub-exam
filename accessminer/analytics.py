@@ -1,8 +1,8 @@
 """Аналитика: usage gap, dead access rate, peer group, SoD.
 
-Реализуй функции по контракту из SPEC.md. Все функции принимают `db_path: str`
-и возвращают только JSON-сериализуемые dict/list (НЕ sqlite3.Row). Ошибки БД — пусть
-прокидываются. Числовые значения приводи к int/float/str явно.
+Все функции принимают `db_path: str` и возвращают JSON-сериализуемые
+dict/list (не sqlite3.Row). Ошибки БД пробрасываются, числовые значения
+приводятся к int/float/str явно.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import sqlite3
 import statistics
 from typing import Any
 
-# Веса для риск-скоринга выдач (см. risk_ranking).
+# Веса для риск-скоринга выдач.
 CRITICALITY_WEIGHT = {"high": 3, "medium": 2, "low": 1}
 RISK_WEIGHTS = {"base": 2, "dead": 4, "dormant": 2, "sod": 4, "peer": 1}
 

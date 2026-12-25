@@ -1,7 +1,7 @@
 """Генератор детерминированного синтетического датасета.
 
-Реализуй функции по контракту из SPEC.md. Только stdlib, только `random.Random(seed)`.
-Пишет CSV (имена из `model.CSV_FILES`) в заданный каталог. Все id — явные, сквозные.
+Только стандартная библиотека и `random.Random(seed)`. Пишет CSV (имена из
+`model.CSV_FILES`) в заданный каталог. Все id — явные, сквозные.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from .model import CSV_FILES, TABLES
 SCENARIOS: dict[str, dict[str, Any]] = {
     "demo": {
         "label": "Полный демо-набор",
-        "description": "Все сюжеты из SPEC.md: мёртвые выдачи, SoD, роли-близнецы, уволенные.",
+        "description": "Все сюжеты: мёртвые выдачи, SoD, роли-близнецы, уволенные.",
         "users": 2500,
         "dead_rate": 0.40,
         "terminated": 50,
@@ -112,7 +112,6 @@ def generate(
       num_users, num_systems, num_entitlements, num_assignments, num_roles,
       dead_access_rate (float 0..1), outlier (dict с информацией о выбивающемся сотруднике).
 
-    Заложенные сюжеты и целевые числа — в SPEC.md. Реализовать ВСЕ.
     `scenario` выбирает профиль из SCENARIOS: demo, clean, dead, sod.
     """
     if scenario not in SCENARIOS:
